@@ -23,6 +23,9 @@ SourceId = Literal[
     "xasiat",
     "baobua",
     "coswives",
+    "pixibb",
+    "eightse",
+    "galleryepic",
 ]
 
 BrowseSort = Literal["popular", "latest"]
@@ -113,6 +116,13 @@ class VideoAsset(BaseModel):
         default_factory=dict,
         description="HTTP headers required when opening the embed URL, such as Referer.",
     )
+
+
+class VideoDownload(BaseModel):
+    file_path: str = Field(description="Absolute path of the saved video file.")
+    file_size: int = Field(description="Size of the saved file in bytes.")
+    mime_type: str = Field(description="video/mp4 when ffmpeg remuxed the stream, else video/mp2t.")
+    segment_count: int = Field(description="Number of HLS segments that were concatenated.")
 
 
 class Gallery(BaseModel):

@@ -111,6 +111,9 @@ async def test_list_sources(client: Client) -> None:
         "xasiat",
         "baobua",
         "coswives",
+        "pixibb",
+        "eightse",
+        "galleryepic",
     }
 
 
@@ -455,6 +458,17 @@ async def test_get_gallery_image_window_schema(client: Client) -> None:
     open_props = by_name["open_url"].input_schema["properties"]
     assert "url" in open_props
     assert "source" not in open_props
+
+
+@pytest.mark.anyio
+async def test_download_video_publishes_typed_output_schema(client: Client) -> None:
+    tools = await client.list_tools()
+    by_name = {tool.name: tool for tool in tools.tools}
+    schema = by_name["download_video"].output_schema
+    assert schema is not None
+    assert set(schema["properties"]) == {"file_path", "file_size", "mime_type", "segment_count"}
+    assert schema["properties"]["file_size"]["type"] == "integer"
+    assert schema["required"] == ["file_path", "file_size", "mime_type", "segment_count"]
 
 
 def test_main_help(capsys: pytest.CaptureFixture[str]) -> None:

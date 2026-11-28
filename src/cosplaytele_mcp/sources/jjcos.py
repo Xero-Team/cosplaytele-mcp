@@ -4,6 +4,8 @@ import time
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, unquote
 
+import httpx
+
 from cosplaytele_mcp.htmlutil import abs_url, attr, img_src, path_of, text_of
 from cosplaytele_mcp.models import Gallery, ListingItem, ListingPage, needed_images
 from cosplaytele_mcp.sources.base import GallerySource, SourceError
@@ -24,6 +26,8 @@ class JJCOSSource(GallerySource):
     id = "jjcos"
     name = "JJCOS"
     base_url = "https://jjcos.com"
+    # Gallery images are hotlinked through Jetpack Photon from the author's host.
+    extra_hosts = ("https://i1.wp.com", "https://reiobox.top")
     supports_latest = False
     popular_kind = "archive"
     category_names = ("cosplay",)
@@ -69,7 +73,12 @@ class JJCOSSource(GallerySource):
             slug = COSPLAY_TAG
         encoded = quote(slug, safe="-")
         suffix = f"/tag/{encoded}/page/{page}" if page > 1 else f"/tag/{encoded}/"
-        return await self._listing(f"{self.base_url}{suffix}", page)
+        try:
+            return await self._listing(f"{self.base_url}{suffix}", page)
+        except httpx.HTTPError:
+            # Listing tags are display labels (e.g. "Hokunaimeko 北乃芽子") that
+            # rarely match a tag slug; the search index matches them instead.
+            return await self.search(tag, page, None, exclude_ai=exclude_ai)
 
     async def gallery(self, path: str, *, offset: int = 0, limit: int | None = None) -> Gallery:
         resolved = self.resolve_path(path)

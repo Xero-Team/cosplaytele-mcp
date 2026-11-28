@@ -21,6 +21,8 @@ class BaoBuaSource(GallerySource):
     id = "baobua"
     name = "BaoBua"
     base_url = "https://baobua.net"
+    # Blogger hosts both the post bodies and the full-size gallery images.
+    extra_hosts = ("https://blogger.googleusercontent.com",)
     supports_latest = False
     popular_kind = "archive"
     category_names = ("cosplay",)

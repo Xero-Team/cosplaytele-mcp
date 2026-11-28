@@ -3,6 +3,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
+import httpx
+
 from cosplaytele_mcp.htmlutil import (
     abs_url,
     attr,
@@ -101,7 +103,13 @@ class MissKonSource(GallerySource):
         extra: dict[str, str] = {}
         if exclude_ai:
             await self._exclude_ai(extra)
-        return await self._wp_or_tag(slug, page, extra=extra)
+        term = await self._term_filter(tag)
+        if term:
+            return await self._wp_posts(page, extra={**extra, **term})
+        try:
+            return await self._tag_listing(slug, page)
+        except httpx.HTTPError:
+            return await self.search(tag, page, None, exclude_ai=exclude_ai)
 
     async def gallery(self, path: str, *, offset: int = 0, limit: int | None = None) -> Gallery:
         resolved = self.resolve_path(path)

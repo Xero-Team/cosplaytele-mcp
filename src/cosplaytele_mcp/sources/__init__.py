@@ -10,9 +10,11 @@ from cosplaytele_mcp.sources.buondua import BuonDuaSource
 from cosplaytele_mcp.sources.cosplaytele import CosplayTeleSource
 from cosplaytele_mcp.sources.coswives import CosWivesSource
 from cosplaytele_mcp.sources.cup2d import Cup2DSource
+from cosplaytele_mcp.sources.eightse import EightSeSource
 from cosplaytele_mcp.sources.everia import EveriaSource
 from cosplaytele_mcp.sources.foamgirl import FoamGirlSource
 from cosplaytele_mcp.sources.fourkhd import FourKHDSource
+from cosplaytele_mcp.sources.galleryepic import GalleryEpicSource
 from cosplaytele_mcp.sources.hentaicosplay import HentaiCosplaySource
 from cosplaytele_mcp.sources.jjcos import JJCOSSource
 from cosplaytele_mcp.sources.kiutaku import KiutakuSource
@@ -20,6 +22,7 @@ from cosplaytele_mcp.sources.lovecutes import LoveCutesSource
 from cosplaytele_mcp.sources.misskon import MissKonSource
 from cosplaytele_mcp.sources.mitaku import MitakuSource
 from cosplaytele_mcp.sources.ososedki import OsosedkiSource
+from cosplaytele_mcp.sources.pixibb import PixibbSource
 from cosplaytele_mcp.sources.simplycosplay import SimplyCosplaySource
 from cosplaytele_mcp.sources.xasiat import XasiatSource
 
@@ -46,6 +49,9 @@ SOURCE_TYPES = (
     XasiatSource,
     BaoBuaSource,
     CosWivesSource,
+    PixibbSource,
+    EightSeSource,
+    GalleryEpicSource,
 )
 
 HOST_TO_SOURCE = {host_key(cls.base_url): cls.id for cls in SOURCE_TYPES}

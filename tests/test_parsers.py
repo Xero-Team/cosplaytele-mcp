@@ -33,13 +33,17 @@ from cosplaytele_mcp.sources.coswives import (
     flight_document,
     json_array_after,
 )
+from cosplaytele_mcp.sources.eightse import EightSeSource
 from cosplaytele_mcp.sources.fourkhd import _rewrite_cdn
+from cosplaytele_mcp.sources.galleryepic import GalleryEpicSource
 from cosplaytele_mcp.sources.hentaicosplay import HentaiCosplaySource
 from cosplaytele_mcp.sources.jjcos import JJCOSSource, posts_from_index
 from cosplaytele_mcp.sources.kiutaku import KiutakuSource
 from cosplaytele_mcp.sources.lovecutes import LoveCutesSource
 from cosplaytele_mcp.sources.misskon import MissKonSource
+from cosplaytele_mcp.sources.mitaku import MitakuSource
 from cosplaytele_mcp.sources.ososedki import OsosedkiSource
+from cosplaytele_mcp.sources.pixibb import PixibbSource
 from cosplaytele_mcp.sources.simplycosplay import (
     SimplyCosplaySource,
     _jsonld_gallery,
@@ -353,6 +357,9 @@ def test_registry_by_url() -> None:
     assert registry.by_url("https://www.xasiat.com/albums/1/eula/").id == "xasiat"
     assert registry.by_url("https://baobua.net/spot/abc.html").id == "baobua"
     assert registry.by_url("https://coswives.com/post/kaneko-eclipse-brown-dust-2").id == "coswives"
+    assert registry.by_url("https://cosplay.pixibb.com/tsuki-16-photos/").id == "pixibb"
+    assert registry.by_url("https://8se.me/photo/id-6aefd053442dc.html").id == "eightse"
+    assert registry.by_url("https://galleryepic.com/en/cosplay/11020").id == "galleryepic"
     with pytest.raises(SourceError, match="No source for host"):
         registry.by_url("https://example.com/x")
 
@@ -364,6 +371,17 @@ def test_source_allowed_hosts_includes_simply_cosplay_cdn() -> None:
     assert "coswives-cdn.b-cdn.net" in hosts
 
 
+def test_source_allowed_hosts_cover_hotlinked_image_cdns() -> None:
+    """These hosts serve gallery images for sources whose base_url differs."""
+    hosts = {host_key(item) for item in source_allowed_hosts()}
+    assert "reiobox.top" in hosts
+    assert "i1.wp.com" in hosts
+    assert "blogger.googleusercontent.com" in hosts
+    assert "pixibb.com" in hosts
+    assert "xchina.io" in hosts
+    assert "static.galleryepic.xyz" in hosts
+
+
 def test_download_urls_and_video_hints() -> None:
     html = """
     <a href="https://gofile.io/d/abc">zip</a>
@@ -372,6 +390,7 @@ def test_download_urls_and_video_hints() -> None:
     """
     assert download_urls_from_html(html) == ["https://gofile.io/d/abc"]
     assert looks_like_video(title="Kisaki 112 photos and 1 video")
+    assert looks_like_video(title="MollyRedWolf – Rin Tohsaka (Video)")
     assert looks_like_video(html=html)
     assert not looks_like_video(title="Kisaki 112 photos")
 
@@ -911,6 +930,21 @@ async def test_beauty3600000_listing_ignores_image_bookmark_anchor() -> None:
 
 
 @pytest.mark.anyio
+async def test_beauty3600000_popular_uses_the_tag_archive() -> None:
+    """/category/cosplay/ is served empty, so popular reads the tag archive."""
+    requested: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        return httpx.Response(200, text="<html></html>")
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport, base_url="https://3600000.xyz") as client:
+        await Beauty3600000Source(Http(client)).popular(2)
+    assert requested == ["https://3600000.xyz/tag/cosplay/page/2/"]
+
+
+@pytest.mark.anyio
 async def test_beauty3600000_search_reports_unsupported() -> None:
     source = Beauty3600000Source(http=None)  # type: ignore[arg-type]
     with pytest.raises(SourceError, match="does not support search"):
@@ -1013,3 +1047,339 @@ def test_cosplaytele_gallery_collects_video_assets() -> None:
         ],
     )
     assert gallery.video_assets[0].headers["Referer"] == "https://cosplaytele.com/kisaki/"
+
+
+@pytest.mark.anyio
+async def test_kiutaku_gallery_skips_disabled_pagination_links() -> None:
+    """Disabled controls use href="javascript:;" and must not be fetched."""
+    first = """
+    <div class="article-header">Eula Cosplay - (Page 1 / 2)</div>
+    <div class="article-fulltext"><img src="https://kiutaku.com/1.webp"></div>
+    <nav class="pagination">
+      <a href="javascript:;" class="pagination-previous" disabled>Prev</a>
+      <a href="/eula?page=2" class="pagination-next">Next</a>
+    </nav>
+    """
+    second = """
+    <div class="article-header">Eula Cosplay - (Page 2 / 2)</div>
+    <div class="article-fulltext"><img src="https://kiutaku.com/2.webp"></div>
+    """
+    requested: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        return httpx.Response(200, text=second if "page=2" in str(request.url) else first)
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport, base_url="https://kiutaku.com") as client:
+        gallery = await KiutakuSource(Http(client)).gallery("/eula", limit=10)
+    assert gallery.image_urls == ["https://kiutaku.com/1.webp", "https://kiutaku.com/2.webp"]
+    assert requested == ["https://kiutaku.com/eula", "https://kiutaku.com/eula?page=2"]
+
+
+@pytest.mark.anyio
+async def test_lovecutes_article_pagination_reads_html_pages() -> None:
+    """The ?ajax=1 JSON feed is gone; later pages are ordinary HTML."""
+    first = """
+    <h1 class="focusbox-title">Kisaki 2P</h1>
+    <div class="image-container"><img class="item-image__img" src="/static/images/001.jpg"></div>
+    <ul class="pagination"><li><a href="#" data-page="2">2</a></li></ul>
+    """
+    second = """
+    <h1 class="focusbox-title">Kisaki 2P</h1>
+    <div class="image-container"><img class="item-image__img" src="/static/images/002.jpg"></div>
+    """
+    requested: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        requested.append(url)
+        return httpx.Response(200, text=second if "/page/2/" in url else first)
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="https://www.lovecutes.com"
+    ) as client:
+        gallery = await LoveCutesSource(Http(client)).gallery("/article/1/", limit=20)
+    assert gallery.image_urls == [
+        "https://www.lovecutes.com/static/images/001.jpg",
+        "https://www.lovecutes.com/static/images/002.jpg",
+    ]
+    assert not any("ajax=1" in url for url in requested)
+
+
+@pytest.mark.anyio
+async def test_misskon_by_tag_prefers_a_wordpress_term() -> None:
+    """Listing tags such as "Models" exist as categories, not tag archives."""
+    seen: list[str] = []
+    post = {
+        "title": {"rendered": "Coser@Eula"},
+        "link": "https://misskon.com/1-eula/",
+        "date": "2026-09-01T00:00:00",
+        "content": {"rendered": ""},
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        seen.append(url)
+        if "/wp-json/wp/v2/categories" in url:
+            return httpx.Response(200, json=[{"id": 42, "slug": "models"}])
+        if "/wp-json/wp/v2/tags" in url:
+            return httpx.Response(200, json=[])
+        return httpx.Response(200, json=[post], headers={"x-wp-totalpages": "1"})
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport, base_url="https://misskon.com") as client:
+        page = await MissKonSource(Http(client)).by_tag("Models", 1, exclude_ai=False)
+    assert [item.path for item in page.items] == ["/1-eula/"]
+    posts_call = next(url for url in seen if "/wp-json/wp/v2/posts" in url)
+    assert "categories=42" in posts_call
+    assert not any("/tag/models/" in url for url in seen)
+
+
+@pytest.mark.anyio
+async def test_mitaku_video_only_post_returns_a_video_gallery() -> None:
+    html = """
+    <article>
+      <h1>Pufffypink – Boa Hancock (Video)</h1>
+      <iframe src="https://videos.example/e/zi2agk68ou76"></iframe>
+    </article>
+    """
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, text=html))
+    async with httpx.AsyncClient(transport=transport, base_url="https://mitaku.net") as client:
+        gallery = await MitakuSource(Http(client)).gallery("/ero-cosplay/boa/", limit=20)
+    assert gallery.has_video is True
+    assert gallery.image_urls == []
+    assert gallery.image_count == 0
+
+
+@pytest.mark.anyio
+async def test_ososedki_bare_cosplay_category_opens_the_directory() -> None:
+    html = '<a class="card" href="/cosplay/Genshin+Impact">Genshin Impact</a>'
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, text=html))
+    async with httpx.AsyncClient(transport=transport, base_url="https://ososedki.com") as client:
+        page = await OsosedkiSource(Http(client)).popular(1, category="cosplay")
+    assert [item.path for item in page.items] == ["Genshin Impact"]
+    assert page.items[0].kind == "directory"
+    assert OsosedkiSource.category_names == ("cosplays",)
+
+
+@pytest.mark.anyio
+async def test_jjcos_by_tag_falls_back_to_the_search_index() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "/api/index.html" in str(request.url):
+            return httpx.Response(
+                200,
+                json={
+                    "posts": [
+                        {
+                            "title": "Cosplay Hokunaimeko 北乃芽子 – Eula Race Queen",
+                            "link": "/post/eula/",
+                            "tags": ["Cosplay"],
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(404, text="not found")
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(transport=transport, base_url="https://jjcos.com") as client:
+        page = await JJCOSSource(Http(client)).by_tag("Hokunaimeko 北乃芽子", 1)
+    assert [item.path for item in page.items] == ["/post/eula/"]
+
+
+PIXIBB_POST = {
+    "id": 68068,
+    "link": "https://cosplay.pixibb.com/tsuki-16-photos/",
+    "date": "2026-11-27T01:07:29",
+    "title": {"rendered": "Tsuki_月隐: 圣园未花 (2 photos)"},
+    "content": {
+        "rendered": (
+            '<figure><img src="https://imgx006.pixibb.com/2026/11/26/68068/set-001.jpg"></figure>'
+            '<figure><img src="https://imgx006.pixibb.com/2026/11/26/68068/set-002.jpg"></figure>'
+        )
+    },
+    "_embedded": {"wp:term": [[{"name": "Cosplay"}, {"name": "Blue Archive"}]]},
+}
+
+
+@pytest.mark.anyio
+async def test_pixibb_listing_and_gallery_come_from_the_cosplay_category() -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        assert "categories=10" in str(request.url)
+        return httpx.Response(200, json=[PIXIBB_POST], headers={"x-wp-totalpages": "2"})
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="https://cosplay.pixibb.com"
+    ) as client:
+        source = PixibbSource(Http(client))
+        page = await source.latest(1)
+        gallery = await source.gallery("/tsuki-16-photos/", limit=20)
+
+    item = page.items[0]
+    assert page.has_next_page is True
+    assert (item.path, item.title) == ("/tsuki-16-photos/", "Tsuki_月隐: 圣园未花 (2 photos)")
+    assert item.image_count == 2
+    assert item.tags == ["Cosplay", "Blue Archive"]
+    assert item.published_at == "2026-11-27"
+    assert item.thumbnail_url == "https://imgx006.pixibb.com/2026/11/26/68068/set-001.jpg"
+    assert gallery.image_count == 2
+    assert gallery.image_urls[1].endswith("set-002.jpg")
+    assert gallery.tags == ["Cosplay", "Blue Archive"]
+    assert any("slug=tsuki-16-photos" in url for url in seen)
+
+
+@pytest.mark.anyio
+async def test_pixibb_rejects_categories_outside_cosplay() -> None:
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=[]))
+    async with httpx.AsyncClient(
+        transport=transport, base_url="https://cosplay.pixibb.com"
+    ) as client:
+        source = PixibbSource(Http(client))
+        with pytest.raises(SourceError, match="locked to the Cosplay category"):
+            await source.popular(1, category="sexy-girls")
+    assert PixibbSource.category_names == ("cosplay",)
+
+
+GALLERYEPIC_CARD = """
+<div class="relative flex flex-col gap-3"><a class="space-y-3" href="/en/cosplay/11020"><div class="relative overflow-hidden rounded-md"><img fetchPriority="high" loading="eager" src="https://static.galleryepic.xyz/image/8a504c1c-7b0e-4c94-b0f3-bcaea1146f7c" alt="Jiaorouji Walküre cosplay Übel (Frieren)"/><p class="absolute right-2 bottom-2 text-xs text-white">21<!-- -->P<!-- --> / 3S</p></div><div class="text-md space-y-1"><h3 class="truncate pr-9 leading-none font-medium">Übel</h3><p class="truncate text-xs text-muted-foreground">Frieren</p></div></a><a class="absolute right-0 m-0 py-2 pl-2 bottom-13.5" href="/en/download/cosplay/11020"><svg></svg></a></div>
+"""
+
+
+def test_galleryepic_listing_cards() -> None:
+    document = HTMLParser(GALLERYEPIC_CARD)
+    items = GalleryEpicSource(None).listing_items(document)  # type: ignore[arg-type]
+    assert len(items) == 1
+    assert items[0].title == "Übel (Frieren)"
+    assert items[0].path == "/en/cosplay/11020"
+    assert items[0].image_count == 24
+    assert items[0].thumbnail_url == (
+        "https://static.galleryepic.xyz/image/8a504c1c-7b0e-4c94-b0f3-bcaea1146f7c"
+    )
+
+
+@pytest.mark.anyio
+async def test_galleryepic_listing_flags_the_next_page() -> None:
+    html = GALLERYEPIC_CARD + '<a href="/en/cosplays/2">Older galleries → page 2</a>'
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, text=html))
+    async with httpx.AsyncClient(transport=transport, base_url="https://galleryepic.com") as client:
+        page = await GalleryEpicSource(Http(client)).popular(1)
+    assert page.has_next_page is True
+    assert [item.path for item in page.items] == ["/en/cosplay/11020"]
+
+
+def galleryepic_flight_page(cosplay: dict[str, object]) -> str:
+    flight = json.dumps({"cosplay": cosplay})
+    return (
+        "<h1>Jiaorouji Walküre – Übel Cosplay (Frieren)</h1>"
+        f"<script>self.__next_f.push([1,{json.dumps(flight)}])</script>"
+    )
+
+
+@pytest.mark.anyio
+async def test_galleryepic_gallery_reads_images_from_the_rsc_flight() -> None:
+    html = galleryepic_flight_page(
+        {
+            "id": 11020,
+            "photo": 2,
+            "selfie": 0,
+            "video": None,
+            "createdAt": "2026-11-28T10:50:10.704Z",
+            "charactersAndCosers": [
+                {
+                    "coser": {"name": "絞肉姬Walküre", "nameEnglish": "Jiaorouji Walküre"},
+                    "character": {
+                        "character": "尤贝尔",
+                        "characterEnglish": "Übel",
+                        "parody": {"parody": "葬送的芙莉莲", "parodyEnglish": "Frieren"},
+                    },
+                }
+            ],
+            "images": [
+                "f1e128e5-1416-418c-983b-cb729a3e1977",
+                "0c978651-9cd0-45e6-804f-4883bac3335e",
+            ],
+        }
+    )
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, text=html))
+    async with httpx.AsyncClient(transport=transport, base_url="https://galleryepic.com") as client:
+        gallery = await GalleryEpicSource(Http(client)).gallery(
+            "/en/cosplay/11020", offset=1, limit=1
+        )
+    assert gallery.title == "Jiaorouji Walküre – Übel Cosplay (Frieren)"
+    assert gallery.image_count == 2
+    assert gallery.image_urls == [
+        "https://static.galleryepic.xyz/image/0c978651-9cd0-45e6-804f-4883bac3335e"
+    ]
+    assert gallery.tags == ["Jiaorouji Walküre", "Übel", "Frieren"]
+    assert gallery.published_at == "2026-11-28"
+
+
+EIGHTSE_LISTING = """
+<div class="list photo-list"><div class="item photo"><a href="/photo/id-6aa1131e7ea90.html" title="葡萄一番街"><div role="img" class="img" style="background-image:url('https://img.xchina.io/photos/6aa1131e7ea90/00020_600x0.webp');"></div></a><div class="text"><div class="subs"><div><a href="/photos/series-64be21c972ca4.html">国模套图</a></div><div></div></div><div class="title"><a href="/photo/id-6aa1131e7ea90.html">葡萄一番街</a></div><div></div></div><div class="tags"><div>24P + 1V</div><div class="empty"></div><div><i class="far fa-comments"></i>2</div></div></div></div>
+<a href="/photos/tag/cosplay/2" class="next"><i class="fa fa-angle-right"></i></a>
+"""
+
+EIGHTSE_GALLERY_PAGE1 = """
+<div class="info-card photo-detail"><div class="item"><div class="icon"></div><div class="text">緋英水着</div></div><div class="item"><div class="icon"></div><div class="text">3P</div></div><div class="item floating"><div class="model-avatar-container"><a href="/photos/model-69ac9ff891d18.html"><div class="model-item"><div>Machi马吉</div></div></a></div></div><div class="item tags-line"><div class="icon"></div><div class="text"><div class="tag">EXIF</div><a href="/photos/tag/stockings"><div class="tag">丝袜</div></a></div></div></div>
+<div class="pager"><a href="/photo/id-6aefd053442dc/1.html" class="pager-num current">1</a><a href="/photo/id-6aefd053442dc/2.html" class="next"><i class="fa fa-angle-right"></i></a></div>
+<div class="list photo-items"><div class="item photo-image"><a href="/photoShow.html?id=one"><div role="img" class="img" style="background-image:url('https://img.xchina.io/photos/6aefd053442dc/00001_600x0.webp');"></div></a><div class="tags"><div>No. 1</div></div></div><div class="item photo-image"><a href="/photoShow.html?id=two"><div role="img" class="img" style="background-image:url('https://img.xchina.io/photos/6aefd053442dc/00002_600x0.webp');"></div></a><div class="tags"><div>No. 2</div></div></div></div>
+"""
+
+EIGHTSE_GALLERY_PAGE2 = """
+<div class="list photo-items"><div class="item photo-image"><a href="/photoShow.html?id=three"><div role="img" class="img" style="background-image:url('https://img.xchina.io/photos/6aefd053442dc/00003_600x0.webp');"></div></a><div class="tags"><div>No. 3</div></div></div></div>
+<div class="pager"><a href="/photo/id-6aefd053442dc/1.html" class="pager-num">1</a><a href="/photo/id-6aefd053442dc/2.html" class="pager-num current">2</a></div>
+"""
+
+
+def test_eightse_listing_cards() -> None:
+    document = HTMLParser(EIGHTSE_LISTING)
+    items = EightSeSource(None).listing_items(document)  # type: ignore[arg-type]
+    assert len(items) == 1
+    assert items[0].title == "葡萄一番街"
+    assert items[0].path == "/photo/id-6aa1131e7ea90.html"
+    assert items[0].image_count == 24
+    assert items[0].has_video is True
+    assert items[0].thumbnail_url == ("https://img.xchina.io/photos/6aa1131e7ea90/00020_600x0.webp")
+
+
+def eightse_transport() -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/2.html"):
+            return httpx.Response(200, text=EIGHTSE_GALLERY_PAGE2)
+        return httpx.Response(200, text=EIGHTSE_GALLERY_PAGE1)
+
+    return httpx.MockTransport(handler)
+
+
+@pytest.mark.anyio
+async def test_eightse_gallery_follows_pages_and_rewrites_full_size_images() -> None:
+    async with httpx.AsyncClient(
+        transport=eightse_transport(), base_url="https://8se.me"
+    ) as client:
+        gallery = await EightSeSource(Http(client)).gallery("/photo/id-6aefd053442dc.html")
+    assert gallery.title == "緋英水着"
+    assert gallery.image_count == 3
+    assert gallery.image_urls == [
+        "https://img.xchina.io/photos/6aefd053442dc/00001.jpg",
+        "https://img.xchina.io/photos/6aefd053442dc/00002.jpg",
+        "https://img.xchina.io/photos/6aefd053442dc/00003.jpg",
+    ]
+    assert gallery.tags == ["Machi马吉", "丝袜"]
+    assert gallery.has_more_images is False
+    assert gallery.image_assets[0].headers == {"Accept": "image/avif,image/webp,*/*"}
+
+
+@pytest.mark.anyio
+async def test_eightse_gallery_reports_the_known_total_when_the_window_stops_early() -> None:
+    async with httpx.AsyncClient(
+        transport=eightse_transport(), base_url="https://8se.me"
+    ) as client:
+        gallery = await EightSeSource(Http(client)).gallery("/photo/id-6aefd053442dc.html", limit=1)
+    assert gallery.image_urls == ["https://img.xchina.io/photos/6aefd053442dc/00001.jpg"]
+    assert gallery.image_count == 3
+    assert gallery.has_more_images is True

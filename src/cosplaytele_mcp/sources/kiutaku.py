@@ -4,7 +4,15 @@ import re
 from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import urlencode
 
-from cosplaytele_mcp.htmlutil import abs_url, attr, img_src, path_of, text_of
+from cosplaytele_mcp.htmlutil import (
+    abs_url,
+    attr,
+    host_belongs,
+    img_src,
+    looks_like_video,
+    path_of,
+    text_of,
+)
 from cosplaytele_mcp.models import Gallery, ListingItem, ListingPage, needed_images
 from cosplaytele_mcp.sources.base import GallerySource, SourceError
 
@@ -52,6 +60,7 @@ class KiutakuSource(GallerySource):
             if text_of(node)
         ]
         budget = needed_images(offset, limit)
+        has_video = looks_like_video(title=title, html=first.html or "")
         if budget == 0:
             return self.make_gallery(
                 title=title,
@@ -63,11 +72,14 @@ class KiutakuSource(GallerySource):
                 complete=False,
                 has_more=True,
                 tags=tags,
+                has_video=has_video,
             )
         page_urls = [url]
         for node in first.css("nav.pagination a"):
             href = abs_url(self.base_url, attr(node, "href"))
-            if href:
+            # Disabled controls keep href="javascript:;" so the theme can
+            # intercept clicks; following them would try to leave the site.
+            if href and host_belongs(href, self.base_url):
                 page_urls.append(href)
         images: list[str] = []
         seen_images: set[str] = set()
@@ -87,7 +99,7 @@ class KiutakuSource(GallerySource):
             if budget is not None and len(images) >= budget and index + 1 < len(unique_pages):
                 stopped = True
                 break
-        if not images:
+        if not images and not has_video:
             raise SourceError(f"{self.name} gallery has no images: {url}")
         return self.make_gallery(
             title=title,
@@ -99,6 +111,7 @@ class KiutakuSource(GallerySource):
             complete=not stopped and not truncated,
             has_more=stopped or truncated,
             tags=tags,
+            has_video=has_video,
         )
 
     async def _listing(self, url: str, page: int) -> ListingPage:
@@ -125,6 +138,7 @@ class KiutakuSource(GallerySource):
                     path=path_of(href),
                     url=href,
                     thumbnail_url=img_src(node.css_first("img"), self.base_url),
+                    has_video=looks_like_video(title=title),
                 )
             )
         return items

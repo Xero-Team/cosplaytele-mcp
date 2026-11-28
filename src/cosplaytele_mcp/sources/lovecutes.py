@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import json
 import re
+from typing import TYPE_CHECKING
 from urllib.parse import urlencode
-
-from selectolax.lexbor import LexborHTMLParser as HTMLParser, LexborNode as Node
 
 from cosplaytele_mcp.htmlutil import abs_url, attr, img_src, path_of, text_of
 from cosplaytele_mcp.models import Gallery, ListingItem, ListingPage, needed_images
 from cosplaytele_mcp.sources.base import GallerySource, SourceError
+
+if TYPE_CHECKING:
+    from selectolax.lexbor import LexborHTMLParser as HTMLParser, LexborNode as Node
 
 TYPE_ID = 6
 PAGE_SIZE = 16
@@ -84,17 +86,10 @@ class LoveCutesSource(GallerySource):
             if budget is not None and len(images) >= budget:
                 stopped = True
                 break
-            payload = await self.http.get_json(
-                f"{url.rstrip('/')}/page/{page}/",
-                referer=url,
-                params={"ajax": "1"},
-            )
-            if not isinstance(payload, dict) or not isinstance(payload.get("html"), str):
-                raise SourceError(f"LoveCutes article pagination returned unexpected JSON: {url}")
-            images.extend(self._page_images(HTMLParser(payload["html"])))
-            pagination = payload.get("pagination")
-            if isinstance(pagination, dict):
-                max_page = int(pagination.get("total_pages") or max_page)
+            # The site dropped its ?ajax=1 JSON feed; later pages are plain HTML
+            # that only renders the next ten images.
+            document = await self.http.get_html(f"{url.rstrip('/')}/page/{page}/", referer=url)
+            images.extend(self._page_images(document))
         images = list(dict.fromkeys(images))
         if not images:
             raise SourceError(f"LoveCutes gallery has no images: {url}")

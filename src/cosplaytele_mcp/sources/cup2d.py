@@ -20,6 +20,8 @@ class Cup2DSource(GallerySource):
     id = "cup2d"
     name = "Cup2D"
     base_url = "https://cup2d.com"
+    # Images are hosted by Blogger, which is also where the post bodies live.
+    extra_hosts = ("https://blogger.googleusercontent.com",)
     supports_popular = False
 
     def _posts_url(self) -> str:

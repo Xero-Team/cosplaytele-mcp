@@ -107,7 +107,9 @@ DOWNLOAD_HOSTS = (
     "krakenfiles.com",
 )
 
-VIDEO_HINT_RE = re.compile(r"\d+\s*videos?", re.IGNORECASE)
+# Posters append either a count ("28 photos and 1 video") or a bare "(Video)"
+# marker when the post has no stills at all.
+VIDEO_HINT_RE = re.compile(r"\d+\s*videos?|\(\s*video\s*\)", re.IGNORECASE)
 
 
 def host_key(url: str) -> str:

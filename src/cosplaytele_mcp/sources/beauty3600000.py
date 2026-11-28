@@ -12,6 +12,8 @@ class Beauty3600000Source(GallerySource):
     id = "beauty3600000"
     name = "3600000 Beauty"
     base_url = "https://3600000.xyz"
+    # Full-size images are hotlinked from the author's own host.
+    extra_hosts = ("https://reiobox.top",)
     supports_latest = False
     # The site's WordPress search endpoints (?s= and /wp-json/wp/v2/posts?search=)
     # exhaust PHP memory and return 500/fatal-error pages, so only browsing and
@@ -23,7 +25,9 @@ class Beauty3600000Source(GallerySource):
     async def popular(
         self, page: int, category: str | None = None, period: str | None = None
     ) -> ListingPage:
-        suffix = f"/category/cosplay/page/{page}/" if page > 1 else "/category/cosplay/"
+        # /category/cosplay/ is cached empty by Cloudflare (0-byte body), so the
+        # tag archive is used instead; it lists the same posts and still renders.
+        suffix = f"/tag/cosplay/page/{page}/" if page > 1 else "/tag/cosplay/"
         return await self._listing(f"{self.base_url}{suffix}", page)
 
     async def search(

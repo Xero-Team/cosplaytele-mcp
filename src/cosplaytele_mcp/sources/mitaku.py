@@ -3,6 +3,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 from urllib.parse import quote, urlencode
 
+import httpx
+
 from cosplaytele_mcp.htmlutil import (
     abs_url,
     attr,
@@ -73,7 +75,10 @@ class MitakuSource(GallerySource):
         if not slug:
             raise SourceError("tag must not be blank")
         encoded = quote(slug, safe="-")
-        return await self._parse_listing(f"{self.base_url}/tag/{encoded}/page/{page}/", page)
+        try:
+            return await self._parse_listing(f"{self.base_url}/tag/{encoded}/page/{page}/", page)
+        except httpx.HTTPError:
+            return await self.search(tag, page, None, exclude_ai=exclude_ai)
 
     async def gallery(self, path: str, *, offset: int = 0, limit: int | None = None) -> Gallery:
         resolved = self.resolve_path(path)

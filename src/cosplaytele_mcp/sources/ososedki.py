@@ -23,7 +23,9 @@ class OsosedkiSource(GallerySource):
     id = "ososedki"
     name = "OSOSEDKI"
     base_url = "https://ososedki.com"
-    category_names = (*sorted(FILTER_TYPES), "cosplays")
+    # Filter categories need a value ("cosplay:Genshin"); only the cosplay
+    # directory is browsable without one.
+    category_names = ("cosplays",)
 
     async def popular(
         self, page: int, category: str | None = None, period: str | None = None
@@ -98,7 +100,7 @@ class OsosedkiSource(GallerySource):
         kind, _, value = category.partition(":")
         kind = kind.strip().lower()
         value = value.strip() or query.strip()
-        if kind == "cosplays":
+        if kind == "cosplays" or (kind == "cosplay" and not value):
             return await self._cosplay_directory(page)
         if kind not in FILTER_TYPES:
             raise SourceError(

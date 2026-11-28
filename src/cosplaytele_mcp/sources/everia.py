@@ -30,6 +30,8 @@ class EveriaSource(GallerySource):
     id = "everia"
     name = "Everia"
     base_url = "https://everia.club"
+    # Post content hotlinks the author's own image host, not everia.club.
+    extra_hosts = ("https://reiobox.top",)
     supports_popular = False
     category_names = ("cosplay", "japan", "china", "korea", "thailand")
 

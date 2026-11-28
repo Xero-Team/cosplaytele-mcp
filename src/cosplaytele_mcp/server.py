@@ -53,6 +53,7 @@ from cosplaytele_mcp.models import (
     SourceFailure,
     SourceId,
     SourceInfo,
+    VideoDownload,
 )
 from cosplaytele_mcp.sources import (
     SOURCE_TYPES,
@@ -762,7 +763,7 @@ async def download_video(
         str | None,
         Field(description="Directory for the saved file. Defaults to the server's cwd."),
     ] = None,
-) -> dict[str, object]:
+) -> VideoDownload:
     """Resolve and download one video from a gallery to a local file.
 
     Only CosplayTele cossora.stream embeds are supported. The encrypted HLS
@@ -797,12 +798,12 @@ async def download_video(
     except (SourceError, httpx.HTTPError, OSError) as exc:
         raise _as_tool_error(exc) from exc
     else:
-        return {
-            "file_path": result.file_path,
-            "file_size": result.file_size,
-            "mime_type": result.mime_type,
-            "segment_count": result.segment_count,
-        }
+        return VideoDownload(
+            file_path=result.file_path,
+            file_size=result.file_size,
+            mime_type=result.mime_type,
+            segment_count=result.segment_count,
+        )
 
 
 @mcp.resource("sources://catalog", mime_type="application/json", title="Gallery source catalog")
