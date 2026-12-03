@@ -4,11 +4,12 @@ import argparse
 import asyncio
 import base64
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+import os
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
 import httpx
 from mcp.server import CacheHint, MCPServer
@@ -29,9 +30,10 @@ from mcp.types import (
 )
 from pydantic import Field
 
-from cosplaytele_mcp import video as video_mod
-from cosplaytele_mcp.adult_labels import apply_adult_labels, label_gallery, label_listing_item
-from cosplaytele_mcp.ai import apply_ai_filter, looks_like_ai
+from cosplaytele_mcp import env, video as video_mod
+from cosplaytele_mcp.adult_labels import apply_adult_labels
+from cosplaytele_mcp.ai import apply_ai_filter
+from cosplaytele_mcp.env import load_dotenv
 from cosplaytele_mcp.http import (
     DEFAULT_HEADERS,
     HTTP_LIMITS,
@@ -46,14 +48,21 @@ from cosplaytele_mcp.models import (
     BrowseSort,
     Gallery,
     ImageAsset,
-    ListingItem,
     ListingPage,
-    SearchHit,
     SearchPage,
-    SourceFailure,
     SourceId,
     SourceInfo,
     VideoDownload,
+)
+from cosplaytele_mcp.service import (
+    SEARCH_TOTAL_TIMEOUT,
+    SINGLE_SOURCE_SEARCH_TIMEOUT,
+    SOURCE_SEARCH_TIMEOUT,
+    AllSourcesFailedError,
+    flag_gallery,
+    image_request,
+    search_galleries,
+    source_catalog,
 )
 from cosplaytele_mcp.sources import (
     SOURCE_TYPES,
@@ -61,19 +70,12 @@ from cosplaytele_mcp.sources import (
     SourceRegistry,
     source_allowed_hosts,
 )
-from cosplaytele_mcp.sources.base import GallerySource
 from cosplaytele_mcp.version import __version__
 from cosplaytele_mcp.video import VideoError, download_stream, resolve_embed, resolve_segments
 
-logger = logging.getLogger(__name__)
+if TYPE_CHECKING:
+    from cosplaytele_mcp.web import WebApp, WebConfig
 
-SEARCHABLE_SOURCE_COUNT = sum(1 for cls in SOURCE_TYPES if cls.supports_search)
-SEARCH_CONCURRENCY = max(6, SEARCHABLE_SOURCE_COUNT)
-SOURCE_SEARCH_TIMEOUT = 35.0
-SEARCH_TOTAL_TIMEOUT = 45.0
-# Everia's WordPress search regularly needs 30-90s. Give an explicitly named
-# source that budget without making every all-source search wait for it.
-SINGLE_SOURCE_SEARCH_TIMEOUT = 90.0
 MAX_IMAGE_CONTENT_BYTES = 20 * 1024 * 1024
 SUPPORTED_IMAGE_MIME_TYPES = frozenset(
     {"image/avif", "image/gif", "image/jpeg", "image/png", "image/webp"}
@@ -249,55 +251,11 @@ async def _image_content(http: Http, asset: ImageAsset) -> ImageContent:
 
 
 def _flag_gallery(gallery: Gallery) -> Gallery:
-    if not gallery.is_ai:
-        gallery = gallery.model_copy(
-            update={
-                "is_ai": looks_like_ai(title=gallery.title, path=gallery.path, tags=gallery.tags)
-            },
-        )
-    return label_gallery(gallery)
+    return flag_gallery(gallery)
 
 
 def _source_catalog() -> list[SourceInfo]:
-    return [
-        SourceInfo(
-            id=cls.id,
-            name=cls.name,
-            base_url=cls.base_url,
-            supports_popular=cls.supports_popular,
-            supports_latest=cls.supports_latest,
-            supports_search=cls.supports_search,
-            popular_kind=cls.popular_kind,
-            ranking_kinds=list(cls.ranking_kinds),
-            categories=list(cls.category_names),
-        )
-        for cls in SOURCE_TYPES
-    ]
-
-
-def interleave_hits(groups: list[list[SearchHit]]) -> list[SearchHit]:
-    items: list[SearchHit] = []
-    seen: set[tuple[str, str]] = set()
-    index = 0
-    while True:
-        added = False
-        for group in groups:
-            if index >= len(group):
-                continue
-            hit = group[index]
-            added = True
-            key = (hit.source, hit.path)
-            if key in seen:
-                continue
-            seen.add(key)
-            items.append(hit)
-        if not added:
-            return items
-        index += 1
-
-
-def _hit_from_item(source: SourceId, item: ListingItem) -> SearchHit:
-    return SearchHit(source=source, **item.model_dump())
+    return source_catalog()
 
 
 @mcp.tool(
@@ -424,136 +382,33 @@ async def search(
     if not query:
         raise ToolError("query must not be blank.")
     category = _blank_to_none(category)
-    registry = _registry(ctx)
-    sites = (
-        [registry.get(source)]
-        if source != "all"
-        else [site for site in registry.all() if site.supports_search]
-    )
-    semaphore = asyncio.Semaphore(SEARCH_CONCURRENCY)
     single_source = source != "all"
-    per_source_timeout = SINGLE_SOURCE_SEARCH_TIMEOUT if single_source else SOURCE_SEARCH_TIMEOUT
-    total_timeout = SINGLE_SOURCE_SEARCH_TIMEOUT + 5.0 if single_source else SEARCH_TOTAL_TIMEOUT
 
-    async def run(site: GallerySource) -> tuple[GallerySource, ListingPage | Exception]:
-        try:
-            async with semaphore:
-                return site, await asyncio.wait_for(
-                    _search_site(site, query, page, category, exclude_ai),
-                    timeout=per_source_timeout,
-                )
-        except TimeoutError:
-            return site, SourceError(f"search timed out after {per_source_timeout:g}s")
-        except Exception as exc:
-            return site, exc
+    async def report(finished: int, total: int, message: str) -> None:
+        await ctx.report_progress(finished, total=total, message=message)
 
-    tasks = [asyncio.create_task(run(site)) for site in sites]
-    task_sites = dict(zip(tasks, sites, strict=True))
-    grouped: dict[str, list[SearchHit]] = {site.id: [] for site in sites}
-    errors: list[SourceFailure] = []
-    successful_sources: list[SourceId] = []
-    has_next = False
-    finished = 0
-
-    async def record(site: GallerySource, outcome: ListingPage | Exception) -> None:
-        nonlocal finished, has_next
-        finished += 1
-        await ctx.report_progress(finished, total=len(tasks), message=site.id)
-        if isinstance(outcome, Exception):
-            if source != "all":
-                raise _as_tool_error(outcome) from outcome
-            detail = str(outcome) if isinstance(outcome, SourceError) else describe_error(outcome)
-            logger.warning("search failed for %s: %s", site.id, detail)
-            errors.append(_source_failure(site.id, outcome, detail))
-            return
-        result = outcome
-        successful_sources.append(result.source)
-        has_next = has_next or result.has_next_page
-        grouped[result.source] = [
-            _hit_from_item(result.source, label_listing_item(item))
-            for item in apply_ai_filter(result, exclude_ai).items
-        ]
-
-    await _wait_for_search_tasks(tasks, task_sites, total_timeout, record)
-    if not successful_sources:
-        summary = "; ".join(f"{error.source}: {error.message}" for error in errors)
-        raise ToolError(f"All selected sources failed. {summary}")
-    items = interleave_hits([grouped[site.id] for site in sites])
-    return SearchPage(
-        query=query,
-        page=page,
-        has_next_page=has_next,
-        items=items,
-        successful_sources=successful_sources,
-        errors=errors,
-    )
-
-
-SearchTask = asyncio.Task[tuple[GallerySource, ListingPage | Exception]]
-
-
-async def _wait_for_search_tasks(
-    tasks: list[SearchTask],
-    task_sites: dict[SearchTask, GallerySource],
-    total_timeout: float,
-    record: Callable[[GallerySource, ListingPage | Exception], Awaitable[None]],
-) -> None:
-    pending = set(tasks)
     try:
-        deadline = asyncio.get_running_loop().time() + total_timeout
-        while pending:
-            remaining = deadline - asyncio.get_running_loop().time()
-            if remaining <= 0:
-                break
-            done, pending = await asyncio.wait(
-                pending, timeout=remaining, return_when=asyncio.FIRST_COMPLETED
-            )
-            if not done:
-                break
-            for task in done:
-                site, outcome = task.result()
-                await record(site, outcome)
-        if not pending:
-            return
-        for task in pending:
-            task.cancel()
-        await asyncio.gather(*pending, return_exceptions=True)
-        for task in pending:
-            site = task_sites[task]
-            await record(site, SourceError(f"search timed out after {total_timeout:g}s"))
-    except BaseException:
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        raise
-
-
-def _source_failure(source: SourceId, exc: Exception, detail: str) -> SourceFailure:
-    if isinstance(exc, (TimeoutError, httpx.TimeoutException)) or "timed out" in detail.lower():
-        return SourceFailure(source=source, code="timeout", retryable=True, message=detail)
-    if isinstance(exc, httpx.HTTPStatusError):
-        return SourceFailure(
+        return await search_galleries(
+            _registry(ctx),
+            query,
             source=source,
-            code=f"http_{exc.response.status_code}",
-            retryable=exc.response.status_code >= 500 or exc.response.status_code == 429,
-            message=detail,
+            page=page,
+            category=category,
+            exclude_ai=exclude_ai,
+            per_source_timeout=(
+                SINGLE_SOURCE_SEARCH_TIMEOUT if single_source else SOURCE_SEARCH_TIMEOUT
+            ),
+            total_timeout=(
+                SINGLE_SOURCE_SEARCH_TIMEOUT + 5.0 if single_source else SEARCH_TOTAL_TIMEOUT
+            ),
+            on_progress=report,
         )
-    return SourceFailure(source=source, code="upstream_error", retryable=False, message=detail)
-
-
-async def _search_site(
-    site: GallerySource,
-    query: str,
-    page: int,
-    category: str | None,
-    exclude_ai: bool,
-) -> ListingPage:
-    try:
-        return await site.search(query, page, category, exclude_ai=exclude_ai)
-    except SourceError, httpx.HTTPError:
-        raise
-    except Exception as exc:
-        raise SourceError(describe_error(exc)) from exc
+    except AllSourcesFailedError as exc:
+        raise ToolError(str(exc)) from exc
+    except SourceError as exc:
+        raise _as_tool_error(exc) from exc
+    except httpx.HTTPError as exc:
+        raise _as_tool_error(exc) from exc
 
 
 @mcp.tool(
@@ -723,12 +578,7 @@ async def fetch_image(
     site = _registry(ctx).get(source)
     try:
         gallery = await site.gallery(path.strip(), offset=index, limit=1)
-        if gallery.image_assets:
-            asset = gallery.image_assets[0]
-        elif gallery.image_urls:
-            asset = ImageAsset(url=gallery.image_urls[0])
-        else:
-            raise ToolError(f"Gallery image index {index} was not found")
+        asset = image_request(gallery, index)
         app_context = cast("AppContext", ctx.request_context.lifespan_context)
         return await _image_content(app_context.http, asset)
     except ToolError:
@@ -868,6 +718,86 @@ async def handle_completion(
     return None
 
 
+_web_state: dict[str, Any] = {}
+
+
+def _default_data_dir() -> Path:
+    base = os.environ.get("XDG_DATA_HOME")
+    root = Path(base).expanduser() if base else Path.home() / ".local" / "share"
+    return root / "cosplaytele-mcp"
+
+
+def _install_web(config: WebConfig) -> WebApp:
+    """Mount the web API on this process' Starlette app, once.
+
+    The web layer imports Pillow through ``web.imagecache``, so it is imported
+    lazily: an MCP-only install does not need the optional ``web`` extra.
+    """
+    existing = _web_state.get("app")
+    if existing is not None:
+        return existing
+    from cosplaytele_mcp.web import WebApp  # noqa: PLC0415 - optional web extra
+
+    app = WebApp(config)
+    app.install(mcp)
+    _web_state["app"] = app
+    return app
+
+
+def _mount_web(
+    parser: argparse.ArgumentParser,
+    args: argparse.Namespace,
+    api_key: str | None,
+    frontend_url: str | None,
+) -> None:
+    if not api_key:
+        parser.error("--web requires --api-key, COSPLAYTELE_API_KEY, or a .env file")
+    if args.cache_mb < 1:
+        parser.error("--cache-mb must be at least 1")
+    if frontend_url is not None and not frontend_url.startswith(("http://", "https://")):
+        parser.error("--web-frontend-url must be an http(s) URL")
+    try:
+        from cosplaytele_mcp.web import WebConfig  # noqa: PLC0415 - optional web extra
+
+        _install_web(
+            WebConfig(
+                api_key=api_key,
+                data_dir=(
+                    Path(args.data_dir).expanduser() if args.data_dir else _default_data_dir()
+                ),
+                frontend_url=frontend_url,
+                secure_cookie=args.web_secure_cookie,
+                cache_bytes=args.cache_mb * 1024 * 1024,
+            ),
+        )
+    except ImportError:
+        parser.error("--web requires Pillow; install cosplaytele-mcp[web]")
+
+
+def _transport_security(
+    parser: argparse.ArgumentParser, args: argparse.Namespace
+) -> TransportSecuritySettings:
+    local_bind = args.host in {"127.0.0.1", "localhost", "::1"}
+    if not local_bind and not args.allowed_host:
+        parser.error("--allowed-host is required when --host is not a loopback address")
+    if not local_bind and not args.allowed_origin:
+        parser.error("--allowed-origin is required when --host is not a loopback address")
+    default_hosts = {
+        "127.0.0.1": [f"127.0.0.1:{args.port}", f"localhost:{args.port}"],
+        "localhost": [f"localhost:{args.port}", f"127.0.0.1:{args.port}"],
+        "::1": [f"[::1]:{args.port}"],
+    }
+    default_origins = {
+        "127.0.0.1": [f"http://127.0.0.1:{args.port}", f"http://localhost:{args.port}"],
+        "localhost": [f"http://localhost:{args.port}", f"http://127.0.0.1:{args.port}"],
+        "::1": [f"http://[::1]:{args.port}"],
+    }
+    return TransportSecuritySettings(
+        allowed_hosts=args.allowed_host or default_hosts[args.host],
+        allowed_origins=args.allowed_origin or default_origins[args.host],
+    )
+
+
 def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO)
     parser = argparse.ArgumentParser(prog="cosplaytele-mcp")
@@ -893,33 +823,62 @@ def main(argv: list[str] | None = None) -> None:
         metavar="ORIGIN",
         help="Allowed browser Origin for streamable HTTP. Repeat for each trusted origin.",
     )
+    parser.add_argument(
+        "--web",
+        action="store_true",
+        help="Serve the JSON API, image proxy, and download jobs next to the MCP endpoint.",
+    )
+    parser.add_argument(
+        "--env-file",
+        default=".env",
+        help="Read COSPLAYTELE_* settings from this file. Defaults to .env; missing files are ignored.",
+    )
+    parser.add_argument(
+        "--api-key",
+        default=None,
+        help="API key required by --web. Defaults to $COSPLAYTELE_API_KEY.",
+    )
+    parser.add_argument(
+        "--data-dir",
+        default=None,
+        help="Database, image cache, and download directory for --web.",
+    )
+    parser.add_argument(
+        "--web-frontend-url",
+        default=None,
+        help="Nuxt frontend URL. When set, GET / redirects there. Defaults to $COSPLAYTELE_WEB_URL.",
+    )
+    parser.add_argument(
+        "--web-secure-cookie",
+        action="store_true",
+        help="Mark the web session cookie Secure. Set this when the UI is served over HTTPS.",
+    )
+    parser.add_argument(
+        "--cache-mb",
+        type=int,
+        default=2048,
+        help="Image proxy cache budget in MiB for --web.",
+    )
     args = parser.parse_args(argv)
+    applied = load_dotenv(Path(args.env_file).expanduser())
+    if applied:
+        logging.getLogger(__name__).info(
+            "loaded %s from %s", ", ".join(sorted(applied)), args.env_file
+        )
+    api_key = args.api_key or env.resolve("COSPLAYTELE_API_KEY")
+    frontend_url = args.web_frontend_url or env.resolve("COSPLAYTELE_WEB_URL")
     if args.transport == "stdio":
+        if args.web:
+            parser.error("--web requires --transport streamable-http")
         mcp.run()
     elif args.transport == "streamable-http":
-        local_bind = args.host in {"127.0.0.1", "localhost", "::1"}
-        if not local_bind and not args.allowed_host:
-            parser.error("--allowed-host is required when --host is not a loopback address")
-        if not local_bind and not args.allowed_origin:
-            parser.error("--allowed-origin is required when --host is not a loopback address")
-        default_hosts = {
-            "127.0.0.1": [f"127.0.0.1:{args.port}", f"localhost:{args.port}"],
-            "localhost": [f"localhost:{args.port}", f"127.0.0.1:{args.port}"],
-            "::1": [f"[::1]:{args.port}"],
-        }
-        default_origins = {
-            "127.0.0.1": [f"http://127.0.0.1:{args.port}", f"http://localhost:{args.port}"],
-            "localhost": [f"http://localhost:{args.port}", f"http://127.0.0.1:{args.port}"],
-            "::1": [f"http://[::1]:{args.port}"],
-        }
+        if args.web:
+            _mount_web(parser, args, api_key, frontend_url)
         mcp.run(
             transport=args.transport,
             host=args.host,
             port=args.port,
-            transport_security=TransportSecuritySettings(
-                allowed_hosts=args.allowed_host or default_hosts[args.host],
-                allowed_origins=args.allowed_origin or default_origins[args.host],
-            ),
+            transport_security=_transport_security(parser, args),
         )
 
 

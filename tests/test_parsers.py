@@ -21,7 +21,7 @@ from cosplaytele_mcp.models import (
     needed_images,
     window_images,
 )
-from cosplaytele_mcp.server import interleave_hits
+from cosplaytele_mcp.service import interleave_hits
 from cosplaytele_mcp.sources import SourceError, SourceRegistry, everia, source_allowed_hosts
 from cosplaytele_mcp.sources.baobua import BaoBuaSource
 from cosplaytele_mcp.sources.beauty3600000 import Beauty3600000Source

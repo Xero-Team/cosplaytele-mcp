@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="CosplayTele">
+  <rect width="512" height="512" rx="96" fill="#0d0f12" />
+  <circle cx="256" cy="256" r="150" fill="none" stroke="#2a333d" stroke-width="20" />
+  <path d="M256 126 376 256 256 386 136 256Z" fill="none" stroke="#ff5c8a" stroke-width="22" stroke-linejoin="round" />
+  <circle cx="256" cy="256" r="34" fill="#ff5c8a" />
+</svg>

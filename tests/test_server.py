@@ -12,13 +12,12 @@ from cosplaytele_mcp import server
 from cosplaytele_mcp.http import Http
 from cosplaytele_mcp.models import Gallery, ImageAsset, ListingItem, ListingPage, SourceId
 from cosplaytele_mcp.server import (
-    SEARCH_CONCURRENCY,
-    SEARCHABLE_SOURCE_COUNT,
     _image_content,
     _package_version,
     main,
     mcp,
 )
+from cosplaytele_mcp.service import SEARCH_CONCURRENCY, SEARCHABLE_SOURCE_COUNT
 from cosplaytele_mcp.sources import SOURCE_TYPES, SourceError
 from cosplaytele_mcp.version import __version__
 

@@ -99,6 +99,116 @@ cosplaytele-mcp --transport streamable-http --host 0.0.0.0 --port 8000 \
 `popular_kind=archive` 表示源站的分类或默认归档，不表示按统计热度排名。`ranking_kinds`
 与内容 `categories` 分开列出。
 
+## 网页界面（可选）
+
+MCP 是给宿主用的。界面是独立的 **Nuxt 进程**：Python 只暴露 JSON API、图片代理和下载任务，
+Nuxt 负责 SSR、PWA 和灯箱，直接看解析后的干净结果，跳过源站广告、弹窗和跳转。两边共用同一套
+源适配器（`service.py`），所以某个源改版时只需修一处。
+
+### 后端（Python）
+
+`--web` 需要可选的 `web` extra（Pillow，用于图片缩放）：
+
+```bash
+uv tool install "cosplaytele-mcp[web]"
+# 或者从仓库安装
+uv sync --extra web
+```
+
+API key 可以写在 `.env`（默认读取当前目录的 `.env`），也可以给参数或环境变量：
+
+```dotenv
+COSPLAYTELE_API_KEY=change-me
+# 可选：设置后 GET / 会 302 到这里
+COSPLAYTELE_WEB_URL=http://127.0.0.1:3000/
+```
+
+```bash
+cosplaytele-mcp --transport streamable-http --port 8000 --web
+# 等价于
+COSPLAYTELE_API_KEY=... cosplaytele-mcp --transport streamable-http --port 8000 --web
+```
+
+`--web` 只能配 `streamable-http`；stdio 模式没有 HTTP 服务，传了会直接报错。真实环境变量优先于
+`.env`，`.env` 优先于默认值。
+
+参数：
+
+| 参数 | 说明 |
+| --- | --- |
+| `--web` | 挂载 `/api/*`。与 MCP 共用 `/mcp` 之外的路径 |
+| `--api-key` | 必需。也可用环境变量 `COSPLAYTELE_API_KEY` 或 `.env` |
+| `--env-file` | 读取 `COSPLAYTELE_*` 的文件，默认 `.env`；文件不存在会被忽略 |
+| `--data-dir` | 数据库、图片缓存、下载目录。默认 `$XDG_DATA_HOME/cosplaytele-mcp`，否则 `~/.local/share/cosplaytele-mcp` |
+| `--cache-mb` | 图片代理缓存上限，默认 2048 |
+| `--web-frontend-url` | 设置后 `GET /` 302 到 Nuxt；默认取 `COSPLAYTELE_WEB_URL` |
+| `--web-secure-cookie` | 经 HTTPS 反向代理时打开，给会话 cookie 加 `Secure` |
+
+### 前端（Nuxt）
+
+需要 Node ≥ 22 和 pnpm：
+
+```bash
+cd frontend
+pnpm install
+NUXT_API_BASE=http://127.0.0.1:8000 pnpm dev     # 开发：http://127.0.0.1:3000
+pnpm build && node .output/server/index.mjs      # 生产：默认也是 3000
+```
+
+`NUXT_API_BASE` 是 Nitro 服务端访问 Python API 的地址（默认 `http://127.0.0.1:8000`）。
+浏览器只访问 Nuxt 的 `/api/*`，由 `server/routes/api/[...path].ts` 原样转发（含 cookie），
+所以前端和后端可以分开部署。
+
+功能：
+
+- **搜索 / 排行 / 标签 / 相近**：全部源，结果按源交错，单个源失败只影响自己的条目（工具栏显示失败数）
+- **图集浏览**：SSR 首屏，灯箱由 lightGallery 提供，支持缩放、缩略图、全屏和自动播放
+- **收藏与历史**：SQLite 持久化，收藏可从任意卡片一键切换，历史一键清空
+- **下载**：整套图集或视频落到 `--data-dir`，后台任务带进度，可取消
+- **导出 Markdown**：生成带图片链接的 `.md`，链接指向代理，浏览器里直接能渲染
+- **随机**：随便挑一个源的热门页取一张
+- **PWA**：`manifest.webmanifest` + service worker，可加到手机主屏；只预缓存带哈希的静态资源，
+  `/api/*` 始终走网络，数据不会过期
+
+### 图片代理
+
+`/api/img?u=<源图 URL>&h=<请求头包>&w=<32..4096>&q=<1..100>&f=webp|jpeg|png`。
+`w` / `q` / `f` 可选，由 `@nuxt/image` 的自定义 provider 自动附加；不传就回原图。
+无效参数回 400，超出源站 allowlist 回 403，超过单图上限回 413。压缩后的结果按
+`变体 + 内容哈希` 缓存，LRU 淘汰，所以同一张图的不同宽度互不影响。
+
+### 安全边界（重要）
+
+- **没有匿名模式**，必须带 API key。
+- 登录走 `POST /api/session` 换成 HttpOnly + SameSite=Strict 的签名 cookie，原因是 `<img>`
+  请求带不了 `Authorization` 头；同时仍然接受 `Authorization: Bearer` 和 `X-API-Key`。
+  Nuxt 代理会转发 cookie，因此 SSR 和 `<img>` 都能通过鉴权。
+- `--allowed-host` / `--allowed-origin` 只保护 MCP 传输，**不保护 API**。对外暴露时请在
+  反向代理上终止 HTTPS、加限流，并开 `--web-secure-cookie`。
+- `/api/img` 是图片代理，目标 URL 必须命中源站 allowlist（与 `fetch_image` 同一套
+  `Http` 校验），所以它不能被当成任意 URL 的开放代理。
+- 单图上限 40 MiB，超限直接拒绝，不会整张读进内存。
+- 反向代理把 `/api/`（以及可选的 `/mcp`）转到 Python，其余路径转到 Nuxt：
+
+```nginx
+location /api/ { proxy_pass http://127.0.0.1:8000; proxy_set_header Host $host; }
+location /mcp   { proxy_pass http://127.0.0.1:8000; proxy_set_header Host $host; }
+location /      { proxy_pass http://127.0.0.1:3000; proxy_set_header Host $host; }
+```
+
+### 数据目录
+
+```text
+<data-dir>/
+├── cosplaytele.sqlite3   # 收藏、历史、下载任务
+├── images/               # 图片代理缓存（按变体 + 内容哈希分桶，LRU 淘汰）
+└── downloads/<source>/<slug>/
+```
+
+数据库结构固定在 `schema.sql`（带 `PRAGMA user_version`）。启动时会把实际库结构与之比对：
+版本或表/索引布局不一致、或文件本身读不出来，就直接删库重建，并在日志里留一条 warning。
+库里的收藏和历史因此会丢失，这是有意的——结构漂移后继续用旧库只会更难排查。
+
 ## 源
 
 | id | 站点 | 热门 | 最新 | 搜索 |

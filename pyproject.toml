@@ -14,6 +14,10 @@ dependencies = [
     "cryptography>=44",
 ]
 
+[project.optional-dependencies]
+# The web API resizes proxied images; the MCP server itself never needs Pillow.
+web = ["pillow>=13"]
+
 [project.urls]
 Homepage = "https://github.com/Xero-Team/cosplaytele-mcp"
 Repository = "https://github.com/Xero-Team/cosplaytele-mcp"
@@ -31,6 +35,7 @@ dev = [
     "pytest>=8",
     "anyio>=4",
     "inline-snapshot>=0.23",
+    "pillow>=13",
     "ruff>=0.14",
 ]
 
