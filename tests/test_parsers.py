@@ -26,6 +26,9 @@ from cosplaytele_mcp.sources import SourceError, SourceRegistry, everia, source_
 from cosplaytele_mcp.sources.baobua import BaoBuaSource
 from cosplaytele_mcp.sources.beauty3600000 import Beauty3600000Source
 from cosplaytele_mcp.sources.buondua import BuonDuaSource
+from cosplaytele_mcp.sources.chinesehottie import ChineseHottieSource
+from cosplaytele_mcp.sources.cosblay import CosblaySource
+from cosplaytele_mcp.sources.cosplay3x import Cosplay3XSource
 from cosplaytele_mcp.sources.cosplaytele import CATEGORIES, CosplayTeleSource
 from cosplaytele_mcp.sources.coswives import (
     CosWivesSource,
@@ -42,6 +45,7 @@ from cosplaytele_mcp.sources.kiutaku import KiutakuSource
 from cosplaytele_mcp.sources.lovecutes import LoveCutesSource
 from cosplaytele_mcp.sources.misskon import MissKonSource
 from cosplaytele_mcp.sources.mitaku import MitakuSource
+from cosplaytele_mcp.sources.nshens import NshensSource
 from cosplaytele_mcp.sources.ososedki import OsosedkiSource
 from cosplaytele_mcp.sources.pixibb import PixibbSource
 from cosplaytele_mcp.sources.simplycosplay import (
@@ -49,6 +53,7 @@ from cosplaytele_mcp.sources.simplycosplay import (
     _jsonld_gallery,
     _squash_node,
 )
+from cosplaytele_mcp.sources.wnacg import WnacgSource
 from cosplaytele_mcp.sources.xasiat import XasiatSource, looks_like_cosplay
 from cosplaytele_mcp.video import cossora_embed_urls
 from cosplaytele_mcp.wordpress import listing_from_posts
@@ -742,6 +747,37 @@ def test_xasiat_search_category_filters_cosplay() -> None:
         source._require_search_category("gravure")
 
 
+@pytest.mark.anyio
+async def test_xasiat_requests_carry_cloudflare_client_hints() -> None:
+    """Cloudflare answers 403 unless the client hints match the User-Agent."""
+    seen: list[httpx.Request] = []
+    gallery_html = """
+    <h1 class="entry-title">[Cosplay] Eula [69P]</h1>
+    <a href="https://www.xasiat.com/get_image/2/abc/sources/1.jpg/?i-acctoken=tok" class="item">
+      <img class="thumb">
+    </a>
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if "get_block" in str(request.url):
+            return httpx.Response(200, text="<div class='list-albums'></div>")
+        return httpx.Response(200, text=gallery_html)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        source = XasiatSource(Http(client))
+        await source.popular(1)
+        gallery = await source.gallery("/albums/37688/eula/")
+
+    assert len(seen) == 2
+    for request in seen:
+        assert request.headers["Sec-CH-UA-Mobile"] == "?1"
+        assert request.headers["Sec-CH-UA-Platform"] == '"Android"'
+        assert request.headers["Sec-CH-UA"]
+    assert gallery.image_assets[0].headers["Sec-CH-UA"]
+    assert gallery.image_assets[0].headers["Referer"] == "https://www.xasiat.com/"
+
+
 def test_baobua_search_stays_on_the_site_query_string() -> None:
     source = BaoBuaSource(http=None)  # type: ignore[arg-type]
     assert source._search_url("eula", 1) == "https://baobua.net/?s=eula"
@@ -1383,3 +1419,589 @@ async def test_eightse_gallery_reports_the_known_total_when_the_window_stops_ear
     assert gallery.image_urls == ["https://img.xchina.io/photos/6aefd053442dc/00001.jpg"]
     assert gallery.image_count == 3
     assert gallery.has_more_images is True
+
+
+NSHENS_PHOTO_ROW = {
+    "postId": "58058",
+    "title": "[寫真-Cosplay] 二佐Nisa40P",
+    "slug": "free10090170%E4%BA%8C%E4%BD%90nisa",
+    "img": "https://s.lovestatic.com/img/origin/free/10090170/a.webp",
+    "date": "2026-12-07 00:00:00",
+    "isVideo": 0,
+    "y": "2026",
+    "m": "12",
+    "d": "07",
+}
+NSHENS_VIDEO_ROW = {
+    "postId": "17568",
+    "title": "[Model Media]Like Cosplay's shared roommate",
+    "slug": "model-mediavideo1796574721",
+    "img": "https://o.chvideo.online/img/origin/model media/10093556/a_thumb.jpg",
+    "date": "2026-12-07 02:07:02",
+    "isVideo": 1,
+    "y": "2026",
+    "m": "12",
+    "d": "07",
+}
+
+
+def nshens_payload(request: httpx.Request) -> httpx.Response:
+    path = request.url.path
+    if path.endswith("/getPostList"):
+        data = {"list": [NSHENS_PHOTO_ROW], "total": 679}
+    elif path.endswith("/getCvPostList"):
+        data = {"list": [NSHENS_VIDEO_ROW], "total": 47}
+    elif path.endswith("/getPost"):
+        data = {
+            "title": "[寫真-Cosplay] 二佐Nisa40P",
+            "date": "2026-12-07 00:00:00",
+            "total": 2,
+            "needVip": 0,
+            "photoList": [
+                {"photourl": "https://s.lovestatic.com/img/origin/free/10090170/1.webp"},
+                {"photourl": "https://s.lovestatic.com/img/origin/free/10090170/2.webp"},
+            ],
+            "tagList": [{"name": "Cosplay"}, {"name": "二佐Nisa"}],
+        }
+    elif path.endswith("/getCvPost"):
+        vip = request.url.params.get("id") == "17568"
+        data = {
+            "title": "[Model Media]Like Cosplay's shared roommate",
+            "date": "2026-12-07 02:07:02",
+            "total": 0,
+            "needVip": 1 if vip else 0,
+            "photoList": [],
+            "videoList": [
+                {
+                    "videourl": "" if vip else "https://o.chvideo.online/video/origin/a.mp4",
+                    "poster": "https://o.chvideo.online/img/origin/model media/10093556/a.jpg",
+                }
+            ],
+            "tagList": [{"name": "Model Media"}],
+        }
+    else:
+        return httpx.Response(404, text="not found")
+    return httpx.Response(200, json={"errno": 0, "data": data})
+
+
+@pytest.mark.anyio
+async def test_nshens_photo_listing_and_gallery_come_from_the_embed_api() -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(f"{request.url.path}?{request.url.query.decode()}")
+        return nshens_payload(request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        source = NshensSource(Http(client))
+        page = await source.popular(1)
+        gallery = await source.gallery("/post/58058/free10090170%E4%BA%8C%E4%BD%90nisa", limit=2)
+
+    item = page.items[0]
+    assert page.has_next_page is True
+    assert item.path == "/post/58058/free10090170%E4%BA%8C%E4%BD%90nisa"
+    assert item.url == ("https://nshens.com/web/2026/12/07/free10090170%E4%BA%8C%E4%BD%90nisa")
+    assert item.thumbnail_url == "https://s.lovestatic.com/img/origin/free/10090170/a.webp"
+    assert (item.published_at, item.has_video) == ("2026-12-07", False)
+    assert gallery.image_count == 2
+    assert gallery.image_urls[1].endswith("/2.webp")
+    assert gallery.tags == ["Cosplay", "二佐Nisa"]
+    assert gallery.video_assets == []
+    assert any("n=100" in url for url in seen)
+
+
+@pytest.mark.anyio
+async def test_nshens_video_category_paths_resolve_through_get_cv_post() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return nshens_payload(request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        source = NshensSource(Http(client))
+        listing = await source.popular(1, category="video")
+        playable = await source.gallery("/video/14782", limit=4)
+        vip = await source.gallery("/video/17568", limit=4)
+
+    assert [item.path for item in listing.items] == ["/video/17568"]
+    assert listing.items[0].has_video is True
+    assert [asset.kind for asset in playable.video_assets] == ["mp4"]
+    assert playable.video_assets[0].url.startswith("https://o.chvideo.online/video/")
+    assert playable.video_assets[0].poster.endswith(".jpg")
+    assert playable.has_video is True
+    assert vip.has_video is True
+    assert vip.video_assets == []
+
+
+@pytest.mark.anyio
+async def test_nshens_latest_videos_stay_in_the_photo_id_space() -> None:
+    row = dict(NSHENS_PHOTO_ROW, postId="58063", isVideo=1, slug="free-video", title="PANS 1482")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/latestPost"):
+            return httpx.Response(200, json={"errno": 0, "data": {"list": [row], "total": 1}})
+        if request.url.path.endswith("/getPost"):
+            return httpx.Response(
+                200,
+                json={
+                    "errno": 0,
+                    "data": {
+                        "title": "PANS 1482",
+                        "total": 0,
+                        "photoList": [],
+                        "videoList": [
+                            {
+                                "videourl": "https://s.lovestatic.com/video/origin/a.mp4",
+                                "poster": "",
+                            }
+                        ],
+                    },
+                },
+            )
+        return httpx.Response(404, text="not found")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        source = NshensSource(Http(client))
+        page = await source.latest(1)
+        gallery = await source.gallery(page.items[0].path, limit=4)
+
+    assert page.items[0].path.startswith("/post/58063/")
+    assert [asset.kind for asset in gallery.video_assets] == ["mp4"]
+    assert gallery.video_assets[0].poster is None
+    assert gallery.has_video is True
+
+
+CHOTTIE_PHOTO_ROW = {
+    "postId": "55221",
+    "title": "桃良阿宅 - 链锯人 蕾塞",
+    "img": "https://s.adclickto.com/img/origin/寫真-cosplay/10091819/snapshot_1.webp",
+    "date": "2026-12-08 00:00:00",
+    "isVideo": 0,
+}
+CHOTTIE_VIDEO_ROW = {
+    "postId": "17570",
+    "title": "[JDHOT Media]Friends, Season 1",
+    "img": "https://o.chvideo.online/img/origin/jdhot media/10093556/a_thumb.jpg",
+    "date": "2026-12-07 02:07:02",
+    "isVideo": 1,
+}
+
+
+def chottie_payload(request: httpx.Request) -> httpx.Response:
+    path = request.url.path
+    if path.endswith("/getpostlist"):
+        data = {"postList": [CHOTTIE_PHOTO_ROW], "total": 721}
+    elif path.endswith("/getcvpostlist"):
+        data = {"postList": [CHOTTIE_VIDEO_ROW], "total": 47}
+    elif path.endswith("/latestPost"):
+        data = {"postList": [dict(CHOTTIE_VIDEO_ROW, postId="55235", title="VIP Online Video")]}
+    elif path.endswith("/getpost"):
+        data = {
+            "title": "桃良阿宅 - 链锯人 蕾塞",
+            "date": "2026-12-08 00:00:00",
+            "total": 2,
+            "needVip": 1,
+            "normal": {
+                "imgList": [
+                    "https://s.adclickto.com/img/origin/寫真-cosplay/10091819/1.webp",
+                    "https://s.adclickto.com/img/origin/寫真-cosplay/10091819/2.webp",
+                ]
+            },
+            "tagList": [{"name": "Cosplay"}],
+        }
+    elif path.endswith("/getcvpost"):
+        data = {
+            "title": "[JDHOT Media]Friends, Season 1",
+            "date": "2026-12-07 02:07:02",
+            "needVip": 0,
+            "videoList": [
+                {
+                    "link": "https://o.chvideo.online/video/origin/jdhot media/a.mp4",
+                    "poster": "https://o.chvideo.online/img/origin/jdhot media/a.jpg",
+                }
+            ],
+            "tagList": [{"name": "Video"}],
+        }
+    else:
+        return httpx.Response(404, text="not found")
+    return httpx.Response(200, json={"errno": 0, "data": data})
+
+
+@pytest.mark.anyio
+async def test_chinesehottie_photo_listing_and_gallery_paginate_through_getpost() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return chottie_payload(request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        source = ChineseHottieSource(Http(client))
+        page = await source.popular(1)
+        gallery = await source.gallery("/blog/archives/55221", limit=2)
+
+    item = page.items[0]
+    assert page.has_next_page is True
+    assert (item.path, item.has_video) == ("/blog/archives/55221", False)
+    assert item.url == "https://www.chinesehottie.com/blog/archives/55221"
+    assert gallery.image_count == 2
+    assert gallery.image_urls[1].endswith("/2.webp")
+    assert gallery.tags == ["Cosplay"]
+    assert gallery.url == "https://www.chinesehottie.com/blog/archives/55221"
+
+
+@pytest.mark.anyio
+async def test_chinesehottie_video_category_uses_getcvpost() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return chottie_payload(request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        source = ChineseHottieSource(Http(client))
+        listing = await source.popular(1, category="video")
+        gallery = await source.gallery("/video/17570", limit=4)
+
+    assert [item.path for item in listing.items] == ["/video/17570"]
+    assert listing.items[0].has_video is True
+    assert gallery.url == "https://www.chinesehottie.com/blog/archives/17570?type=cv"
+    assert gallery.image_urls == []
+    assert [asset.kind for asset in gallery.video_assets] == ["mp4"]
+    assert gallery.video_assets[0].url.startswith("https://o.chvideo.online/video/")
+    assert gallery.has_video is True
+
+
+@pytest.mark.anyio
+async def test_chinesehottie_latest_video_keeps_the_photo_space_path() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/latestPost"):
+            return httpx.Response(
+                200,
+                json={
+                    "errno": 0,
+                    "data": {"postList": [dict(CHOTTIE_VIDEO_ROW, postId="55235")], "total": 1},
+                },
+            )
+        return chottie_payload(request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        source = ChineseHottieSource(Http(client))
+        page = await source.latest(1)
+
+    assert [item.path for item in page.items] == ["/blog/archives/55235"]
+    assert page.items[0].has_video is True
+
+
+COSPLAY3X_POST = {
+    "link": "https://cosplay3x.com/umeko-j-cosplay-sex-malfoy/",
+    "date": "2026-11-15T09:48:07",
+    "title": {"rendered": "Umeko J Cosplay Sex Malfoy"},
+    "content": {
+        "rendered": (
+            '<figure><img src="https://blogger.googleusercontent.com/img/a/preview.jpg"></figure>'
+            '<video><source type="video/mp4" src="https://cosplay3x.com/wp-content/uploads/'
+            '2026/12/clip.mp4?_=1"></video>'
+        )
+    },
+}
+COSPLAY3X_PAGE = """
+<article class="penci-single-artcontent">
+  <h1 class="entry-title penci-entry-title">Umeko J Cosplay Sex Malfoy</h1>
+  <time class="entry-date published updated" datetime="2026-11-15T09:48:07+00:00">Nov 15</time>
+  <div class="entry-content">
+    <img src="https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEhcUdy6OT9l">
+    <img src="https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEjJjykq-2HBruknLY2Tjew">
+    <video class="wp-video-shortcode">
+      <source type="video/mp4" src="https://cosplay3x.com/wp-content/uploads/2026/12/clip.mp4?_=1">
+    </video>
+  </div>
+  <a rel="tag" href="https://cosplay3x.com/tag/umeko-j/">Umeko J</a>
+</article>
+"""
+
+
+@pytest.mark.anyio
+async def test_cosplay3x_listing_uses_wp_rest_and_gallery_reads_the_page() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/wp-json/wp/v2/posts"):
+            return httpx.Response(200, json=[COSPLAY3X_POST], headers={"x-wp-totalpages": "3"})
+        return httpx.Response(200, text=COSPLAY3X_PAGE)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        source = Cosplay3XSource(Http(client))
+        page = await source.latest(1)
+        gallery = await source.gallery("/umeko-j-cosplay-sex-malfoy/")
+
+    item = page.items[0]
+    assert page.has_next_page is True
+    assert item.path == "/umeko-j-cosplay-sex-malfoy/"
+    assert item.has_video is True
+    assert gallery.image_urls == [
+        "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEhcUdy6OT9l",
+        "https://blogger.googleusercontent.com/img/b/R29vZ2xl/AVvXsEjJjykq-2HBruknLY2Tjew",
+    ]
+    assert gallery.tags == ["Umeko J"]
+    assert gallery.published_at == "2026-11-15"
+    assert [asset.kind for asset in gallery.video_assets] == ["mp4"]
+    assert gallery.video_assets[0].url.endswith("/2026/12/clip.mp4?_=1")
+    assert gallery.video_assets[0].headers == {
+        "Referer": "https://cosplay3x.com/umeko-j-cosplay-sex-malfoy/"
+    }
+
+
+def test_new_sources_are_registered_with_their_image_hosts() -> None:
+    registry = SourceRegistry(http=None)  # type: ignore[arg-type]
+    assert registry.by_url("https://nshens.com/web/2026/12/07/some-slug").id == "nshens"
+    assert registry.by_url("https://www.chinesehottie.com/blog/archives/55216").id == (
+        "chinesehottie"
+    )
+    assert registry.by_url("https://cosplay3x.com/umeko-j/").id == "cosplay3x"
+    hosts = source_allowed_hosts()
+    for host in (
+        "https://s.lovestatic.com",
+        "https://o.chvideo.online",
+        "https://s.adclickto.com",
+        "https://blogger.googleusercontent.com",
+    ):
+        assert host in hosts
+
+
+BUONDUA_PAGE_ONE = (
+    """
+<html><body>
+<article class="article">
+  <h1 class="article-header">Coser@钛合金TiTi: 雪地靴</h1>
+  <div class="article-info">🕒 02:13 14-04-2026</div>
+  <div class="article-fulltext">
+"""
+    + "".join(f'    <img src="https://buondua.com/i/{index}.webp">\n' for index in range(20))
+    + """
+  </div>
+  <nav class="pagination">
+    <a href="/coser-a-1">1</a>
+    <a href="/coser-a-1?page=1">1</a>
+    <a href="/coser-a-1?page=2">2</a>
+  </nav>
+</article>
+<div class="article-tags">
+  <a class="tag"><span>#Cosplay</span></a>
+  <a class="tag"><span>#钛合金TiTi</span></a>
+</div>
+</body></html>
+"""
+)
+BUONDUA_PAGE_TWO = """
+<html><body>
+<article class="article">
+  <h1 class="article-header">Coser@钛合金TiTi: 雪地靴</h1>
+  <div class="article-info">🕒 02:13 14-04-2026</div>
+  <div class="article-fulltext">
+    <img src="https://buondua.com/i/20.webp">
+    <img src="https://buondua.com/i/21.webp">
+    <img src="https://buondua.com/i/22.webp">
+    <img src="https://buondua.com/i/23.webp">
+  </div>
+  <div class="article-tags">
+    <a class="tag"><span>#Cosplay</span></a>
+    <a class="tag"><span>#钛合金TiTi</span></a>
+  </div>
+  <nav class="pagination">
+    <a href="/coser-a-1">1</a>
+    <a href="/coser-a-1?page=2">2</a>
+  </nav>
+</article>
+</body></html>
+"""
+
+
+@pytest.mark.anyio
+async def test_buondua_gallery_dedupes_tags_and_does_not_claim_video_from_the_title() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("page") == "2":
+            return httpx.Response(200, text=BUONDUA_PAGE_TWO)
+        return httpx.Response(200, text=BUONDUA_PAGE_ONE)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        source = BuonDuaSource(Http(client))
+        page = await source.gallery("/coser-a-1")
+
+    assert page.title == "Coser@钛合金TiTi: 雪地靴"
+    assert page.tags == ["Cosplay", "钛合金TiTi"]
+    assert page.published_at == "2026-04-14"
+    assert page.has_video is False
+    assert len(page.image_urls) == 24
+    assert page.image_count == 24
+    assert page.has_more_images is False
+
+
+@pytest.mark.anyio
+async def test_buondua_gallery_reports_more_images_when_the_window_stops_early() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("page") == "2":
+            return httpx.Response(200, text=BUONDUA_PAGE_TWO)
+        return httpx.Response(200, text=BUONDUA_PAGE_ONE)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        source = BuonDuaSource(Http(client))
+        page = await source.gallery("/coser-a-1", limit=20)
+
+    assert len(page.image_urls) == 20
+    assert page.image_count is None
+    assert page.has_more_images is True
+
+
+COSBLAY_POST = {
+    "link": "https://cosblay.com/178824.html",
+    "date": "2026-12-07T21:00:00",
+    "title": {"rendered": "Coser@燜燜碳: 死庫水"},
+    "content": {
+        "rendered": (
+            '<figure><img src="https://c1.cosblay.com/wp-content/uploads/2026/12/'
+            '08/168971080158251.webp"></figure>'
+        )
+    },
+}
+COSBLAY_PAGE = """
+<article class="post">
+  <h1 class="entry-title">Coser@燜燜碳: 死庫水</h1>
+  <time class="entry-date published" datetime="2026-12-07T21:00:00+08:00">12月 7</time>
+  <div class="entry-content">
+    <img src="https://c1.cosblay.com/wp-content/uploads/2026/12/08/168971080158251.webp">
+    <img src="https://c1.cosblay.com/wp-content/uploads/2026/12/08/1689710801582520.webp">
+  </div>
+  <span class="tags-links">
+    <a rel="tag" href="https://cosblay.com/tag/cosplay/">Cosplay</a>
+    <a rel="tag" href="https://cosblay.com/tag/%e7%87%9c%e7%87%9c%e7%a2%b3/">焖焖碳-</a>
+  </span>
+</article>
+"""
+
+
+@pytest.mark.anyio
+async def test_cosblay_listing_pins_the_cosplay_category_and_gallery_reads_the_page() -> None:
+    seen: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/wp-json/wp/v2/categories":
+            return httpx.Response(200, json=[{"id": 13, "slug": "cosplay"}])
+        if request.url.path == "/wp-json/wp/v2/posts":
+            seen.append(request.url.params.get("categories"))
+            return httpx.Response(200, json=[COSBLAY_POST], headers={"x-wp-totalpages": "3025"})
+        return httpx.Response(200, text=COSBLAY_PAGE)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        source = CosblaySource(Http(client))
+        page = await source.popular(1)
+        gallery = await source.gallery("/178824.html")
+
+    assert seen == ["13"]
+    item = page.items[0]
+    assert page.has_next_page is True
+    assert item.path == "/178824.html"
+    assert item.title == "Coser@燜燜碳: 死庫水"
+    assert item.published_at == "2026-12-07"
+    assert item.image_count == 1
+    assert gallery.image_urls == [
+        "https://c1.cosblay.com/wp-content/uploads/2026/12/08/168971080158251.webp",
+        "https://c1.cosblay.com/wp-content/uploads/2026/12/08/1689710801582520.webp",
+    ]
+    assert gallery.tags == ["Cosplay", "焖焖碳-"]
+    assert gallery.published_at == "2026-12-07"
+    assert gallery.has_video is False
+
+
+@pytest.mark.anyio
+async def test_cosblay_rejects_categories_outside_cosplay() -> None:
+    source = CosblaySource(http=None)  # type: ignore[arg-type]
+    with pytest.raises(SourceError, match="cosplay category only"):
+        await source.popular(1, "gravure")
+
+
+WNACG_LISTING_PAGE = """
+<html><body>
+<ul class="cc">
+  <li class="gallary_item">
+    <div class="pic_box">
+      <a href="/photos-index-aid-410972.html">
+        <img src="//t4.qy0.ru/data/t/4109/72/17966484825205188.webp">
+      </a>
+    </div>
+    <div class="info">
+      <div class="title"><a href="/photos-index-aid-410972.html">月亮hoshi - 碧蓝航线 莫加多尔</a></div>
+      <div class="info_col">14張圖片，創建於2026-12-07 21:01:22</div>
+    </div>
+  </li>
+  <li class="gallary_item">
+    <div class="pic_box">
+      <a href="/photos-index-aid-410971.html">
+        <img src="//t4.qy0.ru/data/t/4109/71/17966484705986937.webp">
+      </a>
+    </div>
+    <div class="info">
+      <div class="title"><a href="/photos-index-aid-410971.html">贝贝琪Becky - 尼古喵喵</a></div>
+      <div class="info_col">75張圖片，創建於2026-12-06 10:00:00</div>
+    </div>
+  </li>
+</ul>
+<div class="bot_toolbar cc">
+  <div class="f_left paginator">
+    <span class="thispage">1</span>
+    <a href="/albums-index-page-2-cate-3.html">2</a>
+    <span class="next"><a href="/albums-index-page-2-cate-3.html">後頁&gt;</a></span>
+  </div>
+</div>
+</body></html>
+"""
+WNACG_ALBUM_PAGE = """
+<html><body><div id="bodywrap">
+  <h2>月亮hoshi - 碧蓝航线 莫加多尔</h2>
+  <div class="asTBcell">
+    <div class="addtags">
+      標籤：<a class="tagshow" href="/albums-index-tag-a.html">長劉海</a>
+      <a class="tagshow" href="/albums-index-tag-b.html">高跟鞋</a>
+    </div>
+    <div class="info_col">上傳於2026-12-07</div>
+  </div>
+</div></body></html>
+"""
+WNACG_ITEM_PAGE = """
+<script>
+mReader.initData({"page_url":["http://img5.qy0.ru/data/4109/72/0001.webp?verify=1-abc",
+"http://img5.qy0.ru/data/4109/72/0002.webp?verify=1-def"],"total":2});
+</script>
+"""
+
+
+@pytest.mark.anyio
+async def test_wnacg_listing_and_gallery_read_the_cosplay_album_category() -> None:
+    requested: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(f"{request.url.path}?{request.url.query}")
+        if request.url.path == "/albums-index-cate-3.html":
+            return httpx.Response(200, text=WNACG_LISTING_PAGE)
+        if request.url.path == "/photos-item-aid-410972.html":
+            return httpx.Response(200, text=WNACG_ITEM_PAGE)
+        return httpx.Response(200, text=WNACG_ALBUM_PAGE)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        source = WnacgSource(Http(client))
+        page = await source.popular(1)
+        gallery = await source.gallery("/photos-index-aid-410972.html")
+
+    assert page.has_next_page is True
+    first, second = page.items
+    assert first.path == "/photos-index-aid-410972.html"
+    assert first.title == "月亮hoshi - 碧蓝航线 莫加多尔"
+    assert first.image_count == 14
+    assert first.published_at == "2026-12-07"
+    assert first.thumbnail_url == "https://t4.qy0.ru/data/t/4109/72/17966484825205188.webp"
+    assert second.image_count == 75
+    assert gallery.title == "月亮hoshi - 碧蓝航线 莫加多尔"
+    assert gallery.image_urls == [
+        "https://img5.qy0.ru/data/4109/72/0001.webp?verify=1-abc",
+        "https://img5.qy0.ru/data/4109/72/0002.webp?verify=1-def",
+    ]
+    assert gallery.tags == ["長劉海", "高跟鞋"]
+    assert gallery.published_at == "2026-12-07"
+    assert requested[0].startswith("/albums-index-cate-3.html?")
+
+
+@pytest.mark.anyio
+async def test_wnacg_rejects_categories_outside_cosplay() -> None:
+    source = WnacgSource(http=None)  # type: ignore[arg-type]
+    with pytest.raises(SourceError, match="cosplay category only"):
+        await source.latest(1, "manga")

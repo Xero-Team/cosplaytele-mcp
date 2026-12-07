@@ -233,7 +233,7 @@ const exportUrl = computed(
             <span>下载图集</span>
           </button>
           <button
-            v-if="gallery.has_video"
+            v-if="gallery.videos.length"
             type="button"
             class="ghost"
             :disabled="downloading"
@@ -262,6 +262,15 @@ const exportUrl = computed(
           #{{ tag }}
         </NuxtLink>
       </p>
+
+      <div v-if="gallery.videos.length" class="videos">
+        <VideoPlayer
+          v-for="video in gallery.videos"
+          :key="video.url"
+          :video="video"
+          :title="gallery.title"
+        />
+      </div>
 
       <div class="grid images">
         <button

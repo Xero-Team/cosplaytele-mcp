@@ -7,6 +7,9 @@ from cosplaytele_mcp.sources.baobua import BaoBuaSource
 from cosplaytele_mcp.sources.base import GallerySource, SourceError
 from cosplaytele_mcp.sources.beauty3600000 import Beauty3600000Source
 from cosplaytele_mcp.sources.buondua import BuonDuaSource
+from cosplaytele_mcp.sources.chinesehottie import ChineseHottieSource
+from cosplaytele_mcp.sources.cosblay import CosblaySource
+from cosplaytele_mcp.sources.cosplay3x import Cosplay3XSource
 from cosplaytele_mcp.sources.cosplaytele import CosplayTeleSource
 from cosplaytele_mcp.sources.coswives import CosWivesSource
 from cosplaytele_mcp.sources.cup2d import Cup2DSource
@@ -21,9 +24,11 @@ from cosplaytele_mcp.sources.kiutaku import KiutakuSource
 from cosplaytele_mcp.sources.lovecutes import LoveCutesSource
 from cosplaytele_mcp.sources.misskon import MissKonSource
 from cosplaytele_mcp.sources.mitaku import MitakuSource
+from cosplaytele_mcp.sources.nshens import NshensSource
 from cosplaytele_mcp.sources.ososedki import OsosedkiSource
 from cosplaytele_mcp.sources.pixibb import PixibbSource
 from cosplaytele_mcp.sources.simplycosplay import SimplyCosplaySource
+from cosplaytele_mcp.sources.wnacg import WnacgSource
 from cosplaytele_mcp.sources.xasiat import XasiatSource
 
 if TYPE_CHECKING:
@@ -52,6 +57,11 @@ SOURCE_TYPES = (
     PixibbSource,
     EightSeSource,
     GalleryEpicSource,
+    NshensSource,
+    ChineseHottieSource,
+    Cosplay3XSource,
+    CosblaySource,
+    WnacgSource,
 )
 
 HOST_TO_SOURCE = {host_key(cls.base_url): cls.id for cls in SOURCE_TYPES}

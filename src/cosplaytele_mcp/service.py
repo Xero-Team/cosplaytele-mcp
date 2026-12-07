@@ -281,20 +281,44 @@ async def save_gallery_video(
     index: int,
     target_dir: Path,
 ) -> VideoDownload:
-    """Download one video from a gallery to ``target_dir`` and remux it when ffmpeg exists."""
+    """Download one video from a gallery to ``target_dir``.
+
+    Progressive files are streamed straight to disk; HLS playlists (including the
+    encrypted ``cossora.stream`` embeds) are concatenated and remuxed when ffmpeg
+    is available.
+    """
     assets = gallery.video_assets
     if not assets:
         raise SourceError(
-            "gallery has no downloadable video; has_video is only a hint and only "
-            "CosplayTele cossora.stream embeds are supported"
+            "gallery has no downloadable video; has_video is only a hint, and a "
+            "video_assets entry is required"
         )
     if index >= len(assets):
         raise SourceError(f"video index {index} was not found (found {len(assets)})")
     asset = assets[index]
-    stream_url = await video_mod.resolve_embed(video_http, asset.url, asset.headers)
-    segments = await video_mod.resolve_segments(video_http, stream_url)
     slug = gallery.path.strip("/").rsplit("/", 1)[-1]
+    kind = video_mod.stream_kind(asset.url, asset.kind)
+    if kind == "mp4":
+        filename = video_mod.safe_filename(slug, index, video_mod.progressive_suffix(asset.url))
+        result = await video_mod.download_file(
+            video_http,
+            asset.url,
+            target_dir / filename,
+            headers=asset.headers or None,
+        )
+        return VideoDownload(
+            file_path=result.file_path,
+            file_size=result.file_size,
+            mime_type=result.mime_type,
+            segment_count=result.segment_count,
+        )
     filename = video_mod.safe_filename(slug, index)
+    playlist_url = (
+        asset.url
+        if kind == "hls"
+        else await video_mod.resolve_embed(video_http, asset.url, asset.headers)
+    )
+    segments = await video_mod.resolve_segments(video_http, playlist_url)
     result = await video_mod.download_stream(video_http, segments, target_dir, filename)
     return VideoDownload(
         file_path=result.file_path,

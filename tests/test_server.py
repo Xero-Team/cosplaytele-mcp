@@ -113,6 +113,11 @@ async def test_list_sources(client: Client) -> None:
         "pixibb",
         "eightse",
         "galleryepic",
+        "nshens",
+        "chinesehottie",
+        "cosplay3x",
+        "cosblay",
+        "wnacg",
     }
 
 
@@ -438,7 +443,7 @@ async def test_source_completions(client: Client) -> None:
         ref=PromptReference(type="ref/prompt", name="find_gallery"),
         argument={"name": "source", "value": "cos"},
     )
-    assert prompt.completion.values == ["cosplaytele", "coswives"]
+    assert prompt.completion.values == ["cosplaytele", "coswives", "cosplay3x", "cosblay"]
     resource = await client.complete(
         ref=ResourceTemplateReference(type="ref/resource", uri="gallery://{source}/{+path}"),
         argument={"name": "source", "value": "foam"},

@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import quote, urlencode
 
+from cosplaytele_mcp.htmlutil import looks_like_video
 from cosplaytele_mcp.sources.base import SourceError
 from cosplaytele_mcp.sources.kiutaku import KiutakuSource
 
@@ -59,3 +60,9 @@ class BuonDuaSource(KiutakuSource):
         if start:
             return f"{self.base_url}/tag/{tag}?start={start}"
         return f"{self.base_url}/tag/{tag}"
+
+    def _has_video(self, title: str, html: str) -> bool:
+        # Buondua mirrors sets whose titles count the videos the original
+        # storefront sold; the pages themselves carry no playable video, so a
+        # "3 videos" title must not advertise a player that cannot exist.
+        return looks_like_video(title="", html=html)

@@ -1,3 +1,4 @@
+import base64
 import io
 import time
 from pathlib import Path
@@ -5,13 +6,14 @@ from typing import Any, ClassVar
 
 import httpx
 import pytest
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from PIL import Image
 from starlette.applications import Starlette
 from starlette.testclient import TestClient
 
 from cosplaytele_mcp import server
 from cosplaytele_mcp.http import AssetTooLargeError, OutboundUrlError
-from cosplaytele_mcp.models import Gallery, ImageAsset, ListingItem, ListingPage
+from cosplaytele_mcp.models import Gallery, ImageAsset, ListingItem, ListingPage, VideoAsset
 from cosplaytele_mcp.service import AllSourcesFailedError
 from cosplaytele_mcp.store import Store
 from cosplaytele_mcp.web import WebApp, WebConfig
@@ -155,6 +157,51 @@ def client(state: tuple[WebApp, StubHttp]) -> Any:
     with TestClient(starlette_app) as test_client:
         test_client.headers.update({"authorization": f"Bearer {API_KEY}"})
         yield test_client
+
+
+class VideoStubHttp:
+    """Stands in for the video-only Http: streams and playlist reads are scripted."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, str] | None]] = []
+        self.playlist = (
+            "#EXTM3U\n#EXTINF:2,\nhttps://o.chvideo.online/a/seg_1.ts\n"
+            "#EXTINF:2,\nhttps://o.chvideo.online/a/seg_2.ts\n"
+        )
+        self.body = b"fake-mp4"
+        self.content_type = "binary/octet-stream"
+        self.embed_page: str | None = None
+
+    async def open_stream(
+        self, url: str, *, method: str = "GET", headers: dict[str, str] | None = None
+    ) -> httpx.Response:
+        self.calls.append((url, headers))
+        return httpx.Response(
+            206,
+            headers={"content-range": "bytes 0-7/16", "content-type": self.content_type},
+            content=self.body,
+        )
+
+    async def get(
+        self, url: str, *, headers: dict[str, str] | None = None, cache: bool = True
+    ) -> httpx.Response:
+        self.calls.append((url, headers))
+        if self.embed_page is not None and "/embed/" in url:
+            return httpx.Response(200, text=self.embed_page)
+        return httpx.Response(200, text=self.playlist)
+
+
+def video_state(tmp_path: Path) -> tuple[WebApp, VideoStubHttp]:
+    video_http = VideoStubHttp()
+    app = WebApp(
+        WebConfig(api_key=API_KEY, data_dir=tmp_path),
+        registry=StubRegistry(StubSource()),
+        http=StubHttp(),  # type: ignore[arg-type]
+        video_http=video_http,  # type: ignore[arg-type]
+        store=Store(tmp_path / "db.sqlite3"),
+        images=ImageCache(tmp_path / "images"),
+    )
+    return app, video_http
 
 
 def drop_headers(client: TestClient) -> TestClient:
@@ -405,6 +452,95 @@ def test_health_reports_cache_size(client: TestClient) -> None:
     payload = client.get("/api/health").json()
     assert payload["ok"] is True
     assert payload["auth"] == "required"
+
+
+def encrypt_video_url(plaintext: str, key: str) -> str:
+    raw_key = key.encode()
+    iv = bytes(range(16))
+    pad = 16 - (len(plaintext) % 16)
+    padded = (plaintext + chr(pad) * pad).encode()
+    encryptor = Cipher(algorithms.AES(raw_key), modes.CBC(iv)).encryptor()
+    return base64.b64encode(iv + encryptor.update(padded) + encryptor.finalize()).decode()
+
+
+def test_gallery_payload_exposes_each_video_kind(tmp_path: Path) -> None:
+    app, _ = video_state(tmp_path)
+    gallery = Gallery(
+        source="cosplaytele",
+        title="Miku set",
+        path="/miku/",
+        url="https://stub.example/miku/",
+        image_urls=["https://stub.example/1.webp"],
+        video_assets=[
+            VideoAsset(
+                url="https://cosplay3x.com/a.mp4",
+                kind="mp4",
+                headers={"Referer": "https://cosplay3x.com/"},
+            ),
+            VideoAsset(url="https://o.chvideo.online/a/index.m3u8", kind="hls"),
+            VideoAsset(
+                url="https://cossora.stream/embed/abc",
+                kind="embed",
+                poster="https://stub.example/poster.jpg",
+            ),
+        ],
+    )
+    payload = app.gallery_payload(gallery)
+    first, second, third = payload["videos"]
+    assert first["kind"] == "mp4"
+    assert first["proxy"].startswith("/api/video?u=")
+    assert "h=" in first["proxy"]
+    assert second["kind"] == "hls"
+    assert second["proxy"].startswith("/api/video/playlist?u=")
+    assert "embed=1" not in second["proxy"]
+    assert third["kind"] == "embed"
+    assert "embed=1" in third["proxy"]
+    assert third["poster"].startswith("/api/img?u=")
+
+
+def test_video_proxy_forwards_range(tmp_path: Path) -> None:
+    app, video_http = video_state(tmp_path)
+    with TestClient(Starlette(routes=app.routes())) as client:
+        client.headers.update({"authorization": f"Bearer {API_KEY}"})
+        response = client.get(
+            "/api/video",
+            params={"u": "https://cosplay3x.com/a.mp4"},
+            headers={"range": "bytes=0-7"},
+        )
+    assert response.status_code == 206
+    assert response.content == b"fake-mp4"
+    assert response.headers["content-range"] == "bytes 0-7/16"
+    # A generic CDN content type would make <video> refuse to play the file.
+    assert response.headers["content-type"] == "video/mp4"
+    assert video_http.calls == [("https://cosplay3x.com/a.mp4", {"Range": "bytes=0-7"})]
+
+
+def test_video_playlist_rewrites_segments_to_the_proxy(tmp_path: Path) -> None:
+    app, _ = video_state(tmp_path)
+    with TestClient(Starlette(routes=app.routes())) as client:
+        client.headers.update({"authorization": f"Bearer {API_KEY}"})
+        response = client.get(
+            "/api/video/playlist", params={"u": "https://o.chvideo.online/a/index.m3u8"}
+        )
+    assert response.headers["content-type"].startswith("application/vnd.apple.mpegurl")
+    assert "#EXTM3U" in response.text
+    assert "/api/video/segment?u=https%3A%2F%2Fo.chvideo.online%2Fa%2Fseg_1.ts" in response.text
+    assert "https://o.chvideo.online/a/seg_1.ts\n" not in response.text
+
+
+def test_video_playlist_resolves_a_cossora_embed_first(tmp_path: Path) -> None:
+    app, video_http = video_state(tmp_path)
+    key = "0f89f1e917284cd2a90fa1a13e196729"
+    stream = "https://cossora.stream/api-embed/a/index.m3u8?token=x"
+    video_http.embed_page = (
+        f"const videoURL='{encrypt_video_url(stream, key)}';decryptLink(videoURL, '{key}');"
+    )
+    embed = "https://cossora.stream/embed/8f1f0f6e-1b1b-4c4c-9a9a-2f2f2f2f2f2f"
+    with TestClient(Starlette(routes=app.routes())) as client:
+        client.headers.update({"authorization": f"Bearer {API_KEY}"})
+        response = client.get("/api/video/playlist", params={"u": embed, "embed": "1"})
+    assert response.status_code == 200
+    assert [url for url, _ in video_http.calls] == [embed, stream]
 
 
 def test_search_failure_maps_to_bad_gateway(

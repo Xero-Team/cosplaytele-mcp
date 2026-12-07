@@ -26,6 +26,11 @@ SourceId = Literal[
     "pixibb",
     "eightse",
     "galleryepic",
+    "nshens",
+    "chinesehottie",
+    "cosplay3x",
+    "cosblay",
+    "wnacg",
 ]
 
 BrowseSort = Literal["popular", "latest"]
@@ -111,18 +116,33 @@ class ImageAsset(BaseModel):
 
 
 class VideoAsset(BaseModel):
-    url: str = Field(description="Embed URL of the video player, e.g. cossora.stream/embed/<uuid>.")
+    url: str = Field(
+        description="Video URL. A player embed (cossora.stream/embed/<uuid>), an HLS playlist, "
+        "or a progressive MP4 depending on kind."
+    )
     headers: dict[str, str] = Field(
         default_factory=dict,
-        description="HTTP headers required when opening the embed URL, such as Referer.",
+        description="HTTP headers required when fetching the URL, such as Referer.",
+    )
+    kind: Literal["embed", "hls", "mp4"] = Field(
+        default="embed",
+        description="How url is played: an encrypted player embed, an HLS playlist, or a single file.",
+    )
+    poster: str | None = Field(
+        default=None, description="Poster image URL, when the source publishes one."
     )
 
 
 class VideoDownload(BaseModel):
     file_path: str = Field(description="Absolute path of the saved video file.")
     file_size: int = Field(description="Size of the saved file in bytes.")
-    mime_type: str = Field(description="video/mp4 when ffmpeg remuxed the stream, else video/mp2t.")
-    segment_count: int = Field(description="Number of HLS segments that were concatenated.")
+    mime_type: str = Field(
+        description="MIME type of the saved file: the container's type for a direct file, "
+        "video/mp4 when ffmpeg remuxed the segments, else video/mp2t."
+    )
+    segment_count: int = Field(
+        description="Number of stream parts that were concatenated; 1 for a direct file."
+    )
 
 
 class Gallery(BaseModel):

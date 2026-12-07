@@ -1,10 +1,14 @@
-"""Resolve and download the HLS video streams embedded in CosplayTele posts.
+"""Resolve and download the video streams exposed by gallery posts.
 
-CosplayTele embeds ``cossora.stream/embed/<uuid>``. That page hides the real
-``index.m3u8`` URL behind AES-256-CBC (IV = first 16 bytes of the blob, key is
-a 32-byte string in the page). The resulting playlist is unencrypted HLS whose
-segments live on ``hls-cdn.cossora.stream``. The stream token is short-lived
-and IP-bound, so resolution and fetching must happen server-side.
+Two shapes exist today:
+
+* CosplayTele embeds ``cossora.stream/embed/<uuid>``. That page hides the real
+  ``index.m3u8`` URL behind AES-256-CBC (IV = first 16 bytes of the blob, key is
+  a 32-byte string in the page). The resulting playlist is unencrypted HLS whose
+  segments live on ``hls-cdn.cossora.stream``. The stream token is short-lived
+  and IP-bound, so resolution and fetching must happen server-side.
+* Other sources publish a plain ``.mp4`` file or an ``.m3u8`` playlist. Those
+  need no decryption, only the same host allowlist and byte budget.
 """
 
 from __future__ import annotations
@@ -14,6 +18,7 @@ import base64
 import re
 import shutil
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 from urllib.parse import urljoin, urlparse
 
@@ -24,10 +29,19 @@ if TYPE_CHECKING:
 
     from cosplaytele_mcp.http import Http
 
-# Only these hosts may be contacted while resolving a stream. Segment URLs are
-# read from an untrusted playlist, so every hop is re-validated against this.
-VIDEO_HOST = "cossora.stream"
-VIDEO_ALLOWED_HOSTS = (f"https://{VIDEO_HOST}",)
+# Only these hosts may be contacted while resolving or proxying a stream.
+# Playlist and segment URLs are read from untrusted documents, so every hop is
+# re-validated against this list.
+VIDEO_HOSTS = (
+    "cossora.stream",
+    "chvideo.online",
+    "adclickto.com",
+    # Sources that publish sides with their own MP4s.
+    "cosplay3x.com",
+    "cosblay.com",
+)
+VIDEO_HOST = VIDEO_HOSTS[0]
+VIDEO_ALLOWED_HOSTS = tuple(f"https://{host}" for host in VIDEO_HOSTS)
 EMBED_RE = re.compile(r"https://cossora\.stream/embed/[0-9a-fA-F-]{36}")
 VIDEO_URL_RE = re.compile(r"const\s+videoURL\s*=\s*'([^']+)'")
 KEY_RE = re.compile(r"decryptLink\(\s*videoURL\s*,\s*'([^']+)'\s*\)")
@@ -35,6 +49,14 @@ MASTER_MARKER = "#EXT-X-STREAM-INF"
 KEY_MARKER = "#EXT-X-KEY"
 SEGMENT_MAX_BYTES = 64 * 1024 * 1024
 MAX_VIDEO_BYTES = 2 * 1024 * 1024 * 1024
+MP4_SUFFIXES = (".mp4", ".m4v", ".mov", ".webm")
+HLS_SUFFIX = ".m3u8"
+# Containers we save as-is. Anything else that sniffs as a single file is MP4.
+PROGRESSIVE_MIME = {
+    ".m4v": "video/x-m4v",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+}
 
 
 class VideoError(Exception):
@@ -51,7 +73,19 @@ class VideoResult:
 
 def video_allowed(url: str) -> bool:
     host = (urlparse(url).hostname or "").lower()
-    return host == VIDEO_HOST or host.endswith(f".{VIDEO_HOST}")
+    return any(host == allowed or host.endswith(f".{allowed}") for allowed in VIDEO_HOSTS)
+
+
+def stream_kind(url: str, declared: str = "embed") -> str:
+    """Return how ``url`` should be played, trusting an explicit non-embed kind."""
+    if declared != "embed":
+        return declared
+    path = urlparse(url).path.lower()
+    if path.endswith(HLS_SUFFIX):
+        return "hls"
+    if path.endswith(MP4_SUFFIXES):
+        return "mp4"
+    return "embed"
 
 
 def cossora_embed_urls(html: str) -> list[str]:
@@ -132,8 +166,11 @@ async def resolve_embed(http: Http, embed_url: str, headers: dict[str, str]) -> 
     return decrypt_video_url(*link)
 
 
-async def resolve_segments(http: Http, m3u8_url: str) -> list[str]:
-    """Resolve a master playlist to its media segments, re-validating each URL."""
+async def media_playlist(http: Http, m3u8_url: str) -> tuple[str, str]:
+    """Resolve a master playlist to an unencrypted media playlist.
+
+    Returns the playlist text and the URL its relative entries resolve against.
+    """
     if not video_allowed(m3u8_url):
         raise VideoError("playlist URL is not on the video host")
     text = (await http.get(m3u8_url, cache=False)).text
@@ -145,9 +182,16 @@ async def resolve_segments(http: Http, m3u8_url: str) -> list[str]:
         if not video_allowed(variant):
             raise VideoError("variant playlist URL is not on the video host")
         text = (await http.get(variant, cache=False)).text
-        playlist = parse_playlist(text, variant)
+        m3u8_url = variant
     if KEY_MARKER in text:
         raise VideoError("encrypted HLS streams are not supported")
+    return text, m3u8_url
+
+
+async def resolve_segments(http: Http, m3u8_url: str) -> list[str]:
+    """Resolve a playlist to its media segments, re-validating each URL."""
+    text, base_url = await media_playlist(http, m3u8_url)
+    playlist = parse_playlist(text, base_url)
     if not playlist.entries:
         raise VideoError("media playlist has no segments")
     segments = [url for _, url in playlist.entries]
@@ -197,9 +241,44 @@ async def remux_to_mp4(source: Path, target: Path) -> bool:
     return True
 
 
-def safe_filename(slug: str, index: int) -> str:
+def safe_filename(slug: str, index: int, suffix: str = ".mp4") -> str:
     stem = re.sub(r"[^A-Za-z0-9_-]+", "-", slug).strip("-")[:80] or "video"
-    return f"{stem}-{index}.mp4"
+    return f"{stem}-{index}{suffix}"
+
+
+def progressive_suffix(url: str) -> str:
+    """Extension to save a progressive asset under, defaulting to ``.mp4``."""
+    suffix = PurePosixPath(urlparse(url).path).suffix.lower()
+    return suffix if suffix in MP4_SUFFIXES else ".mp4"
+
+
+def progressive_mime(url: str) -> str:
+    """MIME type of a progressive asset, so a ``.webm`` is not passed off as MP4."""
+    return PROGRESSIVE_MIME.get(progressive_suffix(url), "video/mp4")
+
+
+async def download_file(
+    http: Http,
+    url: str,
+    target: Path,
+    *,
+    headers: dict[str, str] | None = None,
+) -> VideoResult:
+    """Stream one progressive video file to disk without buffering it in RAM."""
+    if not video_allowed(url):
+        raise VideoError("video URL is not on the video host")
+    await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
+    try:
+        size = await http.download_to(url, target, headers=headers, max_bytes=MAX_VIDEO_BYTES)
+    except BaseException:
+        await asyncio.to_thread(target.unlink, missing_ok=True)
+        raise
+    return VideoResult(
+        file_path=str(target),
+        file_size=size,
+        mime_type=progressive_mime(url),
+        segment_count=1,
+    )
 
 
 async def download_stream(

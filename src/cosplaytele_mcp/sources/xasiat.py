@@ -14,7 +14,14 @@ ITEMS_PER_PAGE = 12
 COSPLAY_PATH = "albums/categories/cosplay"
 PHOTOS_RE = re.compile(r"(\d+)\s*photos?", re.IGNORECASE)
 VIDEO_RE = re.compile(r"\d+\s*V\b", re.IGNORECASE)
-XHR_HEADERS = {"X-Requested-With": "XMLHttpRequest"}
+# Cloudflare fronts this site and answers 403 to any request whose client hints
+# do not match the mobile Chrome User-Agent above, listing and image requests alike.
+CLIENT_HINT_HEADERS = {
+    "Sec-CH-UA": '"Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99"',
+    "Sec-CH-UA-Mobile": "?1",
+    "Sec-CH-UA-Platform": '"Android"',
+}
+XHR_HEADERS = {"X-Requested-With": "XMLHttpRequest", **CLIENT_HINT_HEADERS}
 
 
 class XasiatSource(GallerySource):
@@ -22,7 +29,10 @@ class XasiatSource(GallerySource):
     name = "Xasiat"
     base_url = "https://www.xasiat.com"
     category_names = ("cosplay",)
-    image_request_headers: ClassVar[dict[str, str]] = {"Referer": f"{base_url}/"}
+    image_request_headers: ClassVar[dict[str, str]] = {
+        "Referer": f"{base_url}/",
+        **CLIENT_HINT_HEADERS,
+    }
 
     async def popular(
         self, page: int, category: str | None = None, period: str | None = None
@@ -74,7 +84,9 @@ class XasiatSource(GallerySource):
     async def gallery(self, path: str, *, offset: int = 0, limit: int | None = None) -> Gallery:
         resolved = self.resolve_path(path)
         url = self.absolute(resolved)
-        document = await self.http.get_html(url, referer=f"{self.base_url}/")
+        document = await self.http.get_html(
+            url, referer=f"{self.base_url}/", headers=CLIENT_HINT_HEADERS
+        )
         title = self._title(document)
         if not title:
             raise SourceError(f"Xasiat title missing: {url}")

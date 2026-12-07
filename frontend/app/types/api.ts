@@ -56,6 +56,14 @@ export interface GalleryImage {
   headers: Record<string, string>
 }
 
+export interface GalleryVideo {
+  url: string
+  kind: 'embed' | 'hls' | 'mp4'
+  poster: string | null
+  proxy: string
+  headers: Record<string, string>
+}
+
 export interface Gallery {
   source: string
   title: string
@@ -72,6 +80,7 @@ export interface Gallery {
   has_more_images: boolean
   image_urls: string[]
   images: GalleryImage[]
+  videos: GalleryVideo[]
 }
 
 export interface StoredItem {

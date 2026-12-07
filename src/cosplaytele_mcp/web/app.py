@@ -13,7 +13,7 @@ import json
 import logging
 import secrets
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urljoin
 
 import httpx
 from starlette.responses import (
@@ -22,6 +22,7 @@ from starlette.responses import (
     PlainTextResponse,
     RedirectResponse,
     Response,
+    StreamingResponse,
 )
 from starlette.routing import Route
 
@@ -36,7 +37,13 @@ from cosplaytele_mcp.http import (
     OutboundUrlError,
     describe_error,
 )
-from cosplaytele_mcp.models import DEFAULT_IMAGE_LIMIT, MAX_IMAGE_LIMIT, Gallery, ImageAsset
+from cosplaytele_mcp.models import (
+    DEFAULT_IMAGE_LIMIT,
+    MAX_IMAGE_LIMIT,
+    Gallery,
+    ImageAsset,
+    VideoAsset,
+)
 from cosplaytele_mcp.service import (
     AllSourcesFailedError,
     flag_gallery,
@@ -51,7 +58,13 @@ from cosplaytele_mcp.sources import (
 )
 from cosplaytele_mcp.store import Store
 from cosplaytele_mcp.version import __version__
-from cosplaytele_mcp.video import VIDEO_ALLOWED_HOSTS
+from cosplaytele_mcp.video import (
+    VIDEO_ALLOWED_HOSTS,
+    VideoError,
+    media_playlist,
+    resolve_embed,
+    stream_kind,
+)
 from cosplaytele_mcp.web.auth import WebAuth
 from cosplaytele_mcp.web.imagecache import (
     OUTPUT_FORMATS,
@@ -63,6 +76,8 @@ from cosplaytele_mcp.web.imagecache import (
 from cosplaytele_mcp.web.jobs import JobRunner
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+
     from starlette.requests import Request
 
     from cosplaytele_mcp.web.config import WebConfig
@@ -142,6 +157,57 @@ def _error(message: str, status: int) -> JSONResponse:
     return JSONResponse({"error": message}, status_code=status)
 
 
+# Hop-by-hop headers are dropped; the player only needs the range metadata.
+STREAM_HEADERS = (
+    "content-length",
+    "content-range",
+    "accept-ranges",
+    "last-modified",
+    "etag",
+)
+# CDNs often serve MP4 as a generic binary type, which <video> refuses to play.
+GENERIC_TYPES = {"", "application/octet-stream", "binary/octet-stream", "text/plain"}
+
+
+def _streaming(upstream: httpx.Response, mime: str | None = None) -> StreamingResponse:
+    """Relay an open upstream response, closing it when the client disconnects."""
+    headers = {name: upstream.headers[name] for name in STREAM_HEADERS if name in upstream.headers}
+    headers.setdefault("cache-control", "no-store")
+    content_type = upstream.headers.get("content-type", "")
+    if mime and content_type.split(";", 1)[0].strip().lower() in GENERIC_TYPES:
+        content_type = mime
+
+    async def body() -> AsyncIterator[bytes]:
+        try:
+            async for chunk in upstream.aiter_bytes():
+                yield chunk
+        finally:
+            await upstream.aclose()
+
+    return StreamingResponse(
+        body(),
+        status_code=upstream.status_code,
+        media_type=content_type or "application/octet-stream",
+        headers=headers,
+    )
+
+
+def _rewrite_playlist(text: str, base: str, headers: dict[str, str]) -> str:
+    """Point every playlist entry at ``/api/video/segment`` so the player stays proxied."""
+    encoded = _encode_headers(headers) if headers else ""
+    lines: list[str] = []
+    for line in text.splitlines():
+        entry = line.strip()
+        if not entry or entry.startswith("#"):
+            lines.append(line)
+            continue
+        params = {"u": urljoin(base, entry)}
+        if encoded:
+            params["h"] = encoded
+        lines.append(f"/api/video/segment?{urlencode(params)}")
+    return "\n".join(lines) + "\n"
+
+
 class WebApp:
     """Owns the HTTP surface, the proxy cache, and the background download jobs."""
 
@@ -180,6 +246,12 @@ class WebApp:
         if self._http is None:  # pragma: no cover - guarded by ensure()
             raise RuntimeError("web app is not initialized")
         return self._http
+
+    @property
+    def video_http(self) -> Http:
+        if self._video_http is None:  # pragma: no cover - guarded by ensure()
+            raise RuntimeError("web app is not initialized")
+        return self._video_http
 
     @property
     def store(self) -> Store:
@@ -264,6 +336,9 @@ class WebApp:
             Route("/api/gallery", self._guard(self.gallery), methods=["GET"]),
             Route("/api/random", self._guard(self.random), methods=["GET"]),
             Route("/api/img", self._guard(self.image), methods=["GET"]),
+            Route("/api/video", self._guard(self.video_stream), methods=["GET"]),
+            Route("/api/video/playlist", self._guard(self.video_playlist), methods=["GET"]),
+            Route("/api/video/segment", self._guard(self.video_segment), methods=["GET"]),
             Route("/api/favorites", self._guard(self.favorites), methods=["GET", "POST"]),
             Route("/api/favorites", self._guard(self.remove_favorite), methods=["DELETE"]),
             Route("/api/history", self._guard(self.history), methods=["GET", "POST"]),
@@ -489,6 +564,16 @@ class WebApp:
             {"url": asset.url, "proxy": self.proxy_path(asset), "headers": asset.headers}
             for asset in assets
         ]
+        payload["videos"] = [
+            {
+                "url": asset.url,
+                "kind": stream_kind(asset.url, asset.kind),
+                "poster": self.proxy_path(ImageAsset(url=asset.poster)) if asset.poster else None,
+                "proxy": self.video_proxy_path(asset),
+                "headers": asset.headers,
+            }
+            for asset in gallery.video_assets
+        ]
         return payload
 
     def proxy_path(self, asset: ImageAsset) -> str:
@@ -496,6 +581,19 @@ class WebApp:
         if asset.headers:
             params["h"] = _encode_headers(asset.headers)
         return f"/api/img?{urlencode(params)}"
+
+    def video_proxy_path(self, asset: VideoAsset) -> str:
+        kind = stream_kind(asset.url, asset.kind)
+        params: dict[str, str] = {"u": asset.url}
+        if kind == "mp4":
+            endpoint = "/api/video"
+        else:
+            endpoint = "/api/video/playlist"
+            if kind == "embed":
+                params["embed"] = "1"
+        if asset.headers:
+            params["h"] = _encode_headers(asset.headers)
+        return f"{endpoint}?{urlencode(params)}"
 
     async def image(self, request: Request) -> Response:
         url = request.query_params.get("u")
@@ -526,6 +624,64 @@ class WebApp:
                 "x-image-cache": "hit" if hit else "miss",
             },
         )
+
+    # video playback ----------------------------------------------------
+
+    async def video_stream(self, request: Request) -> Response:
+        """Proxy a progressive video file, forwarding Range so the player can seek."""
+        url = request.query_params.get("u")
+        if not url:
+            return _error("u must not be blank", 400)
+        headers = _decode_headers(request.query_params.get("h"))
+        requested = request.headers.get("range")
+        if requested:
+            headers["Range"] = requested
+        try:
+            upstream = await self.video_http.open_stream(url, headers=headers or None)
+        except OutboundUrlError:
+            return _error("video host is not on the allowlist", 403)
+        except (httpx.HTTPError, AssetTooLargeError) as exc:
+            return _error(describe_error(exc), 502)
+        return _streaming(upstream, "video/mp4")
+
+    async def video_playlist(self, request: Request) -> Response:
+        """Return a media playlist whose segments point back at this server."""
+        url = request.query_params.get("u")
+        if not url:
+            return _error("u must not be blank", 400)
+        headers = _decode_headers(request.query_params.get("h"))
+        try:
+            source = (
+                await resolve_embed(self.video_http, url, headers)
+                if request.query_params.get("embed") == "1"
+                else url
+            )
+            text, base = await media_playlist(self.video_http, source)
+        except OutboundUrlError:
+            return _error("video host is not on the allowlist", 403)
+        except (httpx.HTTPError, VideoError) as exc:
+            return _error(describe_error(exc), 502)
+        return PlainTextResponse(
+            _rewrite_playlist(text, base, headers),
+            media_type="application/vnd.apple.mpegurl",
+            headers={"cache-control": "no-store"},
+        )
+
+    async def video_segment(self, request: Request) -> Response:
+        url = request.query_params.get("u")
+        if not url:
+            return _error("u must not be blank", 400)
+        headers = _decode_headers(request.query_params.get("h"))
+        requested = request.headers.get("range")
+        if requested:
+            headers["Range"] = requested
+        try:
+            upstream = await self.video_http.open_stream(url, headers=headers or None)
+        except OutboundUrlError:
+            return _error("video host is not on the allowlist", 403)
+        except httpx.HTTPError as exc:
+            return _error(describe_error(exc), 502)
+        return _streaming(upstream)
 
     # favorites, history, jobs -------------------------------------------
 

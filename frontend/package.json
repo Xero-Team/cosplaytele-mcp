@@ -20,6 +20,7 @@
     "@nuxt/icon": "^2.6.4",
     "@nuxt/image": "^2.2.1",
     "@vite-pwa/nuxt": "^2.0.5",
+    "hls.js": "^1.7.4",
     "lightgallery": "^3.0.0",
     "nuxt": "^4.7.1",
     "vue": "^3.5.0",

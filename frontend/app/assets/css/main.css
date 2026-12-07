@@ -881,6 +881,39 @@ a.ghost:hover {
   display: none;
 }
 
+/* video ------------------------------------------------------------ */
+
+.videos {
+  display: grid;
+  gap: var(--space-4);
+  margin: 0 0 var(--space-5);
+}
+
+.player {
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: #000;
+  overflow: hidden;
+}
+
+.player-video {
+  display: block;
+  width: 100%;
+  max-height: 78vh;
+  background: #000;
+}
+
+.player-note {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  font-size: 0.82rem;
+  color: var(--danger);
+  background: var(--surface);
+}
+
 /* history ----------------------------------------------------------- */
 
 .history {

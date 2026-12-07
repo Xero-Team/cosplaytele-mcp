@@ -6,13 +6,16 @@ from typing import Any
 
 from selectolax.lexbor import LexborHTMLParser as HTMLParser
 
-from cosplaytele_mcp.htmlutil import abs_url, img_src, looks_like_video, path_of, slugify
+from cosplaytele_mcp.htmlutil import abs_url, attr, img_src, looks_like_video, path_of, slugify
 from cosplaytele_mcp.http import USE_CLIENT_TIMEOUT, Http
-from cosplaytele_mcp.models import ListingItem, ListingPage, SourceId
+from cosplaytele_mcp.models import ListingItem, ListingPage, SourceId, VideoAsset
 from cosplaytele_mcp.sources.base import SourceError
 
 PAGE_SIZE = 20
 TAG_RE = re.compile(r"<[^>]+>")
+MP4_SUFFIX_RE = re.compile(r"\.(?:mp4|m4v|mov|webm)(?:$|\?)", re.IGNORECASE)
+HLS_SUFFIX_RE = re.compile(r"\.m3u8(?:$|\?)", re.IGNORECASE)
+DEFAULT_VIDEO_SRC_ATTRS = ("data-src", "src")
 
 
 def strip_html(value: str) -> str:
@@ -104,6 +107,39 @@ def images_from_html(html: str, base: str) -> list[str]:
             seen.add(href)
             urls.append(href)
     return urls
+
+
+def videos_from_html(
+    document: HTMLParser,
+    base: str,
+    *,
+    referer: str,
+    src_attrs: tuple[str, ...] = DEFAULT_VIDEO_SRC_ATTRS,
+) -> list[VideoAsset]:
+    """Collect playable ``<video>`` sources, keyed by how the file is served."""
+    assets: list[VideoAsset] = []
+    seen: set[str] = set()
+    for node in document.css("video"):
+        source = None
+        kind = "mp4"
+        for candidate in [node, *node.css("source")]:
+            for name in src_attrs:
+                value = attr(candidate, name)
+                if not value:
+                    continue
+                if HLS_SUFFIX_RE.search(value):
+                    source, kind = value, "hls"
+                    break
+                if MP4_SUFFIX_RE.search(value):
+                    source, kind = value, "mp4"
+                    break
+            if source:
+                break
+        url = abs_url(base, source) if source else None
+        if url and url not in seen:
+            seen.add(url)
+            assets.append(VideoAsset(url=url, kind=kind, headers={"Referer": referer}))
+    return assets
 
 
 def listing_from_posts(

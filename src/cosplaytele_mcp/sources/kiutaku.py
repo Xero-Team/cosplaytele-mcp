@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import re
+from datetime import date
 from typing import TYPE_CHECKING, ClassVar
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from cosplaytele_mcp.htmlutil import (
     abs_url,
@@ -20,6 +21,7 @@ if TYPE_CHECKING:
     from selectolax.lexbor import LexborHTMLParser as HTMLParser
 
 PAGE_SUFFIX_RE = re.compile(r"\s*-\s*\(\s*Page\s+\d+\s*/\s*\d+\s*\)\s*$", re.IGNORECASE)
+INFO_DATE_RE = re.compile(r"\b(\d{2})-(\d{2})-(\d{4})\b")
 
 
 class KiutakuSource(GallerySource):
@@ -54,13 +56,15 @@ class KiutakuSource(GallerySource):
         url = self.absolute(resolved)
         first = await self.http.get_html(url, referer=f"{self.base_url}/")
         title = self._gallery_title(first)
-        tags = [
-            text_of(node).lstrip("#")
-            for node in first.css("div.article-tags a.tag > span")
-            if text_of(node)
-        ]
+        tags = list(
+            dict.fromkeys(
+                text_of(node).lstrip("#")
+                for node in first.css("div.article-tags a.tag > span")
+                if text_of(node)
+            )
+        )
         budget = needed_images(offset, limit)
-        has_video = looks_like_video(title=title, html=first.html or "")
+        has_video = self._has_video(title, first.html or "")
         if budget == 0:
             return self.make_gallery(
                 title=title,
@@ -72,6 +76,7 @@ class KiutakuSource(GallerySource):
                 complete=False,
                 has_more=True,
                 tags=tags,
+                published_at=_published_at(first),
                 has_video=has_video,
             )
         page_urls = [url]
@@ -84,7 +89,7 @@ class KiutakuSource(GallerySource):
         images: list[str] = []
         seen_images: set[str] = set()
         stopped = False
-        all_pages = list(dict.fromkeys(page_urls))
+        all_pages = _unique_pages(page_urls)
         unique_pages = all_pages[:40]
         truncated = len(all_pages) > len(unique_pages)
         for index, page_url in enumerate(unique_pages):
@@ -111,6 +116,7 @@ class KiutakuSource(GallerySource):
             complete=not stopped and not truncated,
             has_more=stopped or truncated,
             tags=tags,
+            published_at=_published_at(first),
             has_video=has_video,
         )
 
@@ -138,10 +144,13 @@ class KiutakuSource(GallerySource):
                     path=path_of(href),
                     url=href,
                     thumbnail_url=img_src(node.css_first("img"), self.base_url),
-                    has_video=looks_like_video(title=title),
+                    has_video=self._has_video(title, ""),
                 )
             )
         return items
+
+    def _has_video(self, title: str, html: str) -> bool:
+        return looks_like_video(title=title, html=html)
 
     def _gallery_title(self, document: HTMLParser) -> str:
         return (
@@ -160,3 +169,36 @@ class KiutakuSource(GallerySource):
                 seen.add(src)
                 images.append(src)
         return images
+
+
+def _page_key(url: str) -> tuple[str, int, str]:
+    """Identify a page so ``/x`` and ``/x?page=1`` collapse into one entry."""
+    parts = urlsplit(url)
+    pairs = parse_qsl(parts.query)
+    raw_page = next((value for name, value in pairs if name == "page"), "")
+    rest = urlencode([(name, value) for name, value in pairs if name != "page"])
+    return parts.path, int(raw_page) if raw_page.isdigit() else 1, rest
+
+
+def _unique_pages(urls: list[str]) -> list[str]:
+    seen: set[tuple[str, int, str]] = set()
+    unique: list[str] = []
+    for href in urls:
+        key = _page_key(href)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(href)
+    return unique
+
+
+def _published_at(document: HTMLParser) -> str | None:
+    """Date from ``div.article-info``, which renders it as ``17:50 06-12-2026``."""
+    match = INFO_DATE_RE.search(text_of(document.css_first("div.article-info")))
+    if not match:
+        return None
+    day, month, year = match.groups()
+    try:
+        return date(int(year), int(month), int(day)).isoformat()
+    except ValueError:
+        return None

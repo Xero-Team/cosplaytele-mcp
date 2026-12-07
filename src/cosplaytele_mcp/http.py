@@ -5,11 +5,14 @@ import logging
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import urlencode, urljoin, urlparse
 
 import httpx
 from selectolax.lexbor import LexborHTMLParser as HTMLParser
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -285,6 +288,68 @@ class Http:
             finally:
                 await response.aclose()
         raise AssertionError("unreachable")
+
+    async def open_stream(
+        self,
+        url: str,
+        *,
+        method: str = "GET",
+        headers: dict[str, str] | None = None,
+    ) -> httpx.Response:
+        """Open a streaming response, validating the target and every redirect hop.
+
+        The caller owns the returned response and must await ``aclose()`` on it.
+        Non-2xx responses are closed and re-raised as ``HTTPStatusError``.
+        """
+        request_headers = dict(headers or {})
+        current_url = url
+        for redirect_count in range(MAX_REDIRECTS + 1):
+            self._validate_url(current_url)
+            request = self.client.build_request(method, current_url, headers=request_headers)
+            response = await self.client.send(request, stream=True, follow_redirects=False)
+            if not response.is_redirect:
+                try:
+                    response.raise_for_status()
+                except BaseException:
+                    await response.aclose()
+                    raise
+                return response
+            location = response.headers.get("location")
+            await response.aclose()
+            if not location:
+                raise httpx.TooManyRedirects("Redirect without a location", request=request)
+            if redirect_count == MAX_REDIRECTS:
+                raise httpx.TooManyRedirects("Exceeded redirect limit", request=request)
+            current_url = urljoin(str(response.url), location)
+        raise AssertionError("unreachable")
+
+    async def download_to(
+        self,
+        url: str,
+        target: Path,
+        *,
+        headers: dict[str, str] | None = None,
+        max_bytes: int,
+    ) -> int:
+        """Stream a binary asset straight to ``target`` and return its byte size."""
+        response = await self.open_stream(url, headers=headers)
+        total = 0
+        try:
+            declared = response.headers.get("content-length")
+            if declared and declared.isdigit() and int(declared) > max_bytes:
+                raise AssetTooLargeError(int(declared), max_bytes)
+            stream = await asyncio.to_thread(target.open, "wb")
+            try:
+                async for chunk in response.aiter_bytes():
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise AssetTooLargeError(total, max_bytes)
+                    await asyncio.to_thread(stream.write, chunk)
+            finally:
+                await asyncio.to_thread(stream.close)
+        finally:
+            await response.aclose()
+        return total
 
     async def get_html(
         self,
