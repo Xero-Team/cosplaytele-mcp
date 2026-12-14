@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 from cosplaytele_mcp.htmlutil import attr, img_src, text_of
 from cosplaytele_mcp.sources.base import GallerySource, SourceError
@@ -68,10 +68,11 @@ class Cosplay3XSource(GallerySource):
 
     async def gallery(self, path: str, *, offset: int = 0, limit: int | None = None) -> Gallery:
         resolved = self.resolve_path(path)
-        slug = unquote(resolved.strip("/").rsplit("/", 1)[-1])
-        if not slug:
+        if not unquote(resolved.strip("/").rsplit("/", 1)[-1]):
             raise SourceError(f"cosplay3x path has no post slug: {resolved}")
-        url = f"{BASE}/{slug}/"
+        # Keep the percent-encoded path: post slugs are often Chinese, and this
+        # URL doubles as the video Referer, which must stay ASCII to be sent.
+        url = f"{BASE}{quote(resolved, safe='/%').rstrip('/')}/"
         document = await self.http.get_html(url, referer=f"{BASE}/")
         title = text_of(document.css_first(".entry-title")) or text_of(
             document.css_first("article h1")

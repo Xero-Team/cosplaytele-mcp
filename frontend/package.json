@@ -16,21 +16,21 @@
     "typecheck": "nuxt typecheck"
   },
   "dependencies": {
-    "@iconify-json/lucide": "^1.2.163",
-    "@nuxt/icon": "^2.6.4",
+    "@iconify-json/lucide": "^1.2.165",
+    "@nuxt/icon": "^2.6.5",
     "@nuxt/image": "^2.2.1",
     "@vite-pwa/nuxt": "^2.0.5",
-    "hls.js": "^1.7.4",
+    "hls.js": "^1.7.5",
     "lightgallery": "^3.0.0",
     "nuxt": "^4.7.1",
-    "vue": "^3.5.0",
-    "vue-router": "^4.5.0"
+    "vue": "^3.5.47",
+    "vue-router": "^4.6.5"
   },
   "devDependencies": {
-    "@nuxt/eslint": "^1.9.0",
-    "@types/node": "^26.6.11",
-    "eslint": "^10.16.0",
-    "typescript": "^5.9.0",
-    "vue-tsc": "^3.0.0"
+    "@nuxt/eslint": "^1.17.0",
+    "@types/node": "^26.6.12",
+    "eslint": "^10.17.0",
+    "typescript": "^5.9.3",
+    "vue-tsc": "^3.4.1"
   }
 }

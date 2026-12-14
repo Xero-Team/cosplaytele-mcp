@@ -6,10 +6,13 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlencode
 
 from cosplaytele_mcp.htmlutil import abs_url, attr, img_src, path_of, text_of
-from cosplaytele_mcp.models import Gallery, ListingItem, ListingPage, needed_images
+from cosplaytele_mcp.models import Gallery, ListingItem, ListingPage, VideoAsset, needed_images
 from cosplaytele_mcp.sources.base import GallerySource, SourceError
+from cosplaytele_mcp.video import stream_kind
 
 if TYPE_CHECKING:
+    from typing import Any
+
     from selectolax.lexbor import LexborHTMLParser as HTMLParser, LexborNode as Node
 
 TYPE_ID = 6
@@ -58,8 +61,10 @@ class LoveCutesSource(GallerySource):
             raise SourceError(f"LoveCutes title missing: {url}")
         tags = [text_of(node) for node in first.css(".article-tags a") if text_of(node)]
         html = first.html or ""
+        videos = _videos(first, url)
         has_video = (
-            bool(first.css_first(".image-container .play-icon"))
+            bool(videos)
+            or bool(first.css_first(".image-container .play-icon"))
             or VIDEO_RE.search(title) is not None
         )
         total = self._known_count(title, html)
@@ -77,6 +82,7 @@ class LoveCutesSource(GallerySource):
                 has_more=True,
                 tags=tags,
                 has_video=has_video,
+                video_assets=videos,
             )
 
         images = self._page_images(first)
@@ -106,6 +112,7 @@ class LoveCutesSource(GallerySource):
             has_more=stopped or not complete,
             tags=tags,
             has_video=has_video,
+            video_assets=videos,
         )
 
     async def _listing(self, url: str, page: int, *, require_cosplay: bool) -> ListingPage:
@@ -171,3 +178,41 @@ class LoveCutesSource(GallerySource):
             return int(match.group(1))
         match = COUNT_RE.search(title)
         return int(match.group(1)) if match else None
+
+
+def _videos(document: HTMLParser, referer: str) -> list[VideoAsset]:
+    """Read the post's ``VideoObject`` JSON-LD, which carries the real stream URL.
+
+    The player markup is filled in by script, so the structured data is the only
+    reliable server-side source for the HLS playlist.
+    """
+    assets: list[VideoAsset] = []
+    seen: set[str] = set()
+    for node in document.css("script[type='application/ld+json']"):
+        try:
+            data = json.loads(node.text() or "")
+        except ValueError:
+            continue
+        for entry in _video_objects(data):
+            url = str(entry.get("contentUrl") or "").strip()
+            if not url.startswith("http") or url in seen:
+                continue
+            seen.add(url)
+            assets.append(VideoAsset(url=url, kind=stream_kind(url), headers={"Referer": referer}))
+    return assets
+
+
+def _video_objects(data: Any) -> list[dict[str, Any]]:
+    if isinstance(data, dict):
+        if data.get("@type") == "VideoObject":
+            return [data]
+        found: list[dict[str, Any]] = []
+        for value in data.values():
+            found.extend(_video_objects(value))
+        return found
+    if isinstance(data, list):
+        found = []
+        for value in data:
+            found.extend(_video_objects(value))
+        return found
+    return []

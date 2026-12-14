@@ -656,7 +656,7 @@ class WebApp:
                 if request.query_params.get("embed") == "1"
                 else url
             )
-            text, base = await media_playlist(self.video_http, source)
+            text, base = await media_playlist(self.video_http, source, headers or None)
         except OutboundUrlError:
             return _error("video host is not on the allowlist", 403)
         except (httpx.HTTPError, VideoError) as exc:

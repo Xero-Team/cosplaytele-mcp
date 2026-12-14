@@ -188,8 +188,10 @@ pnpm build && node .output/server/index.mjs      # 生产：默认也是 3000
 - `/api/video/segment?u=<分片 URL>&h=`：分片代理，同样转发 `Range`。
 
 三个端点都走视频专用的 `Http`，allowlist 为 `cossora.stream`、`chvideo.online`、
-`adclickto.com`、`cosplay3x.com`；播放列表里读到的每一跳都会重新校验。加密的 HLS 不代理，
-`has_video` 为真但没有可直接解析的地址（第三方播放器 iframe、VIP 视频）时也不会给播放器。
+`adclickto.com`、`cosplay3x.com`、`cosblay.com`、`xchina.io`（8se 的 MP4）、`knit.bid`
+（LoveCutes 的 HLS 与被改写的分片）；播放列表里读到的每一跳都会重新校验，并带上源站的
+`Referer`（`knit.bid` 没有它会 403）。加密的 HLS 不代理，`has_video` 为真但没有可直接解析的
+地址（第三方播放器 iframe、VIP 视频）时也不会给播放器。
 
 ### 安全边界（重要）
 
@@ -263,7 +265,7 @@ location /      { proxy_pass http://127.0.0.1:3000; proxy_set_header Host $host;
 - `browse(source, sort=popular|latest, page=1, query?, category?, period?, exclude_ai=true)`：排行 / 最新；只带 `category` 时按该分类列出，不走关键词搜索；带 `query` 时走该源搜索。`period` 仅部分源的热门有效：CosplayTele 为 `last24hours|last7days|last30days|all`，Hentai Cosplay 为 `day|week|month|year`。CosplayTele 的 WordPress 排行 REST 接口当前整站 500，源改为抓站内 HTML；所有 `period` 都回落到同一个「Popular Cosplay」精选组件，不再区分时间窗
 - `browse_tag(source, tag, page=1, exclude_ai=true)`：按标签列出
 - `related(source, path, page=1, exclude_ai=true)`：相近套图。CosplayTele 走 Contextual Related Posts；其余源用图集第一个标签
-- `get_gallery(source, path, offset=0, limit=20)`：详情和图片 URL。默认只回前 20 张加 `image_count`；`limit=0` 只回元数据。`path` 用列表或搜索结果里的 `path`，也接受完整帖子 URL。`image_assets` 为每个 `image_urls` 条目附带源站要求的请求头；可能带 `download_urls`、`has_video`、`video_assets`。`video_assets` 里的 `kind` 说明地址形态：`embed` 是 CosplayTele 的 cossora.stream 播放器页，`hls` 是 `.m3u8`，`mp4` 是可直接 Range 请求的整段文件（`nshens` / `chinesehottie` / `cosplay3x` 的视频属于后两者），可选的 `poster` 是封面图。VIP 或第三方 iframe 的视频只留 `has_video=true`，不给 `video_assets`
+- `get_gallery(source, path, offset=0, limit=20)`：详情和图片 URL。默认只回前 20 张加 `image_count`；`limit=0` 只回元数据。`path` 用列表或搜索结果里的 `path`，也接受完整帖子 URL。`image_assets` 为每个 `image_urls` 条目附带源站要求的请求头；可能带 `download_urls`、`has_video`、`video_assets`。`video_assets` 里的 `kind` 说明地址形态：`embed` 是 CosplayTele 的 cossora.stream 播放器页，`hls` 是 `.m3u8`，`mp4` 是可直接 Range 请求的整段文件（`nshens` / `chinesehottie` / `cosplay3x` / `8se` 的视频属于后两者，`lovecutes` 是 HLS），可选的 `poster` 是封面图。VIP 或第三方 iframe 的视频只留 `has_video=true`，不给 `video_assets`
 - `fetch_image(source, path, index)`：按需取图集中的一张，按 `image_assets` 的请求头请求源站，并返回 MCP `ImageContent`。只拉取源站 allowlist 上的 URL；各源站外链的图床已加入 allowlist：CosWives 的 `coswives-cdn.b-cdn.net`、4KHD 的 `i0.wp.com`、Simply Cosplay 的 `images.sh-cdn.com`、Everia / 3600000 Beauty 的 `reiobox.top`、JJCOS 的 `i1.wp.com`、Cup2D / BaoBua 的 `blogger.googleusercontent.com`、PixiBB 的 `pixibb.com`（`imgx002` / `imgx006` / `images01` 等多组子域轮换）、8se 的 `xchina.io`（`img.xchina.io`，必须带 `Accept: image/avif,image/webp,*/*`，否则 403）、Gallery Epic 的 `static.galleryepic.xyz`、紳士漫畫的 `t4.qy0.ru`（缩略图）与 `img5.qy0.ru`（内页原图，URL 带会过期的 `verify` 参数），配合 `Referer` 可直接取图。不写本地文件，不下载整套图集；单图上限 20 MiB，超限在缓冲前拒绝，较大的原图同样用 `image_assets`。
 - `download_video(source, path, index=0, output_dir?)`：下载图集中的视频到本地文件（默认当前目录）。按 `video_assets[index].kind` 分派：`mp4` 直接流式落盘；`hls` 与 CosplayTele 的 cossora.stream 播放器（`embed`，服务端解密其 AES-256-CBC 加密的 `index.m3u8`）流式拼接分片，并用 `ffmpeg` 转封装为 MP4（未安装 ffmpeg 时保留 `.ts`）。只返回本地文件路径、大小、mime 和分片数，不返回视频二进制；`output_dir` 可指定输出目录。`has_video` 为真但没有 `video_assets` 时明确报错，不会静默返回空文件。
 
@@ -319,6 +321,10 @@ CosplayTele 的 `category` 除表内 slug 外，也接受模特/作品分类 slu
 新增两个源：`cosblay` 是 WordPress，列表与搜索都走 WP REST，Cosplay 分类 id（13）启动时按 slug 解析后缓存，详情抓渲染页（`div.entry-content img` 取 `c1.cosblay.com` 原图，`span.tags-links a` 取标签，`time.entry-date` 取日期）；`wnacg` 是漫畫/寫真站，只接「寫真 & Cosplay」（`cate-3`）这一分类，列表项是 `li.gallary_item`，`path` 存 `/photos-index-aid-<aid>.html`，详情有两段：标题、标签、日期在 `photos-index-aid-<aid>.html`，内页原图 URL 全在 `photos-item-aid-<aid>.html` 的 `mReader.initData({"page_url":[...]})` 里（`img5.qy0.ru`，带会过期的 `verify` 参数，所以每次打开都重新取）。该站默认返回移动版精简模板，会丢掉标签和日期，因此请求显式带桌面 `User-Agent`。另外修正了 Kiutaku / BuonDua 的两个解析问题：标签块在页头页脚各出现一次导致重复，改为去重；分页链接里的 `?page=1` 与首页是同一页，会让抓取误以为还有下一页（`image_count` 变 `null`、`has_more_images` 永远为真），改为按「路径 + 页码」去重。BuonDua 的标题里写着「3 videos」，但页面里既没有 `<video>` 也没有 mp4，视频是原店铺的元数据，因此不再从标题推断 `has_video`；同时补上 `div.article-info` 的日期解析。
 
 视频不再只有 cossora：`VideoAsset` 增加 `kind`（`embed` / `hls` / `mp4`）与封面 `poster`，`download_video` 按 kind 分派，直接 MP4 用流式落盘不读内存；网页端新增 `/api/video`（MP4，转发 Range）、`/api/video/playlist`（解析 embed 或主播放列表，把分片改写成代理地址）、`/api/video/segment` 三个端点，前端用 hls.js 播放（Safari 走原生 HLS），图集页顶部内嵌播放器，下载按钮只在真有 `video_assets` 时出现。
+
+逐源复查后补上两处本来能在线播放、却只标了 `has_video` 的视频：`8se` 详情页把整页 MP4 写在 `var domain = "https://img.xchina.io"; var videos = [{"url":"/photos/<hash>/00001.mp4",...}]` 里，`<video>` 只是播放器外壳，现在直接解析这份列表（一页常有一到七十多个 MP4），并把 `xchina.io` 加进视频 allowlist；`lovecutes` 的播放器由脚本填充，服务端唯一可靠来源是 JSON-LD 的 `VideoObject.contentUrl`（`https://media.knit.bid/play/<id>.m3u8`），现在按它生成 `hls` 资产，播放列表与分片都带源站 `Referer`（缺了会 403），`knit.bid` 因此进视频 allowlist。HLS 解析链路（`media_playlist` / `resolve_segments` / `download_segments`）改为透传 `headers`，下载也会带上同样的 `Referer`。
+
+PixiBB 的 WordPress REST 改版后对 `/wp-json/wp/v2/*` 一律回 403（`wp-json/` 根仍是 200），列表、搜索与详情全部失效；改用 `index.php?rest_route=/wp/v2/posts` 这条等价路由后恢复正常。另外 `/?rest_route=` 这种把路由写在查询串里的形式会在客户端合并其他查询参数时丢掉路由，所以统一走 `index.php`。复查确认下列源的视频只是标题里的计数或付费下载包，页面里没有可播放地址，继续只保留 `has_video`：MissKon、Xasiat、Kiutaku、Mitaku、BuonDua、CosWives（`turbo.cr` 的播放器由混淆脚本现场生成地址）、Gallery Epic（视频只在付费下载中）、nshens / chinesehottie 的 VIP 视频。
 
 ## 开发
 

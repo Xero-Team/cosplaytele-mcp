@@ -266,7 +266,7 @@ async def test_save_gallery_video_resolves_an_hls_playlist_before_downloading(
 ) -> None:
     calls: list[list[str]] = []
 
-    async def fake_download_stream(http, segments, output_dir, filename):
+    async def fake_download_stream(http, segments, output_dir, filename, *, headers=None):
         calls.append(list(segments))
         target = output_dir / filename
         await asyncio.to_thread(target.write_bytes, b"joined")

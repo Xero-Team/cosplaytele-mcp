@@ -39,6 +39,10 @@ VIDEO_HOSTS = (
     # Sources that publish sides with their own MP4s.
     "cosplay3x.com",
     "cosblay.com",
+    # EightSe serves its per-page MP4s from the image CDN.
+    "xchina.io",
+    # LoveCutes publishes an unencrypted HLS playlist; segments live on r2-media.
+    "knit.bid",
 )
 VIDEO_HOST = VIDEO_HOSTS[0]
 VIDEO_ALLOWED_HOSTS = tuple(f"https://{host}" for host in VIDEO_HOSTS)
@@ -166,14 +170,17 @@ async def resolve_embed(http: Http, embed_url: str, headers: dict[str, str]) -> 
     return decrypt_video_url(*link)
 
 
-async def media_playlist(http: Http, m3u8_url: str) -> tuple[str, str]:
+async def media_playlist(
+    http: Http, m3u8_url: str, headers: dict[str, str] | None = None
+) -> tuple[str, str]:
     """Resolve a master playlist to an unencrypted media playlist.
 
     Returns the playlist text and the URL its relative entries resolve against.
     """
     if not video_allowed(m3u8_url):
         raise VideoError("playlist URL is not on the video host")
-    text = (await http.get(m3u8_url, cache=False)).text
+    request_headers = headers or None
+    text = (await http.get(m3u8_url, headers=request_headers, cache=False)).text
     playlist = parse_playlist(text, m3u8_url)
     if playlist.is_master:
         if not playlist.entries:
@@ -181,16 +188,18 @@ async def media_playlist(http: Http, m3u8_url: str) -> tuple[str, str]:
         variant = max(playlist.entries)[1]
         if not video_allowed(variant):
             raise VideoError("variant playlist URL is not on the video host")
-        text = (await http.get(variant, cache=False)).text
+        text = (await http.get(variant, headers=request_headers, cache=False)).text
         m3u8_url = variant
     if KEY_MARKER in text:
         raise VideoError("encrypted HLS streams are not supported")
     return text, m3u8_url
 
 
-async def resolve_segments(http: Http, m3u8_url: str) -> list[str]:
+async def resolve_segments(
+    http: Http, m3u8_url: str, headers: dict[str, str] | None = None
+) -> list[str]:
     """Resolve a playlist to its media segments, re-validating each URL."""
-    text, base_url = await media_playlist(http, m3u8_url)
+    text, base_url = await media_playlist(http, m3u8_url, headers)
     playlist = parse_playlist(text, base_url)
     if not playlist.entries:
         raise VideoError("media playlist has no segments")
@@ -200,12 +209,18 @@ async def resolve_segments(http: Http, m3u8_url: str) -> list[str]:
     return segments
 
 
-async def download_segments(http: Http, segments: list[str], target: Path) -> int:
+async def download_segments(
+    http: Http,
+    segments: list[str],
+    target: Path,
+    *,
+    headers: dict[str, str] | None = None,
+) -> int:
     """Stream segments into one MPEG-TS file; never hold the whole video in RAM."""
     total = 0
     with target.open("wb") as stream:
         for url in segments:
-            content, _ = await http.get_binary(url, max_bytes=SEGMENT_MAX_BYTES)
+            content, _ = await http.get_binary(url, max_bytes=SEGMENT_MAX_BYTES, headers=headers)
             total += len(content)
             if total > MAX_VIDEO_BYTES:
                 raise VideoError(f"video exceeds the {MAX_VIDEO_BYTES} byte download limit")
@@ -286,13 +301,15 @@ async def download_stream(
     segments: list[str],
     output_dir: Path,
     filename: str,
+    *,
+    headers: dict[str, str] | None = None,
 ) -> VideoResult:
     """Download HLS segments to a local file and remux to MP4 when possible."""
     await asyncio.to_thread(output_dir.mkdir, parents=True, exist_ok=True)
     ts_path = output_dir / f"{filename}.ts"
     mp4_path = output_dir / filename
     try:
-        await download_segments(http, segments, ts_path)
+        await download_segments(http, segments, ts_path, headers=headers)
         if await remux_to_mp4(ts_path, mp4_path):
             ts_path.unlink(missing_ok=True)
             path, mime = mp4_path, "video/mp4"

@@ -1145,6 +1145,36 @@ async def test_lovecutes_article_pagination_reads_html_pages() -> None:
 
 
 @pytest.mark.anyio
+async def test_lovecutes_gallery_reads_the_video_object_playlist() -> None:
+    """The player markup is script-driven; the JSON-LD VideoObject holds the m3u8."""
+    page = """
+    <h1 class="focusbox-title">Titanium 106P1V</h1>
+    <div class="image-container"><img class="item-image__img" src="/static/images/001.jpg"></div>
+    <script type="application/ld+json">
+    {"@context": "https://schema.org", "@type": "VideoObject",
+     "name": "Titanium", "contentUrl": "https://media.knit.bid/play/abc123.m3u8"}
+    </script>
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=page)
+
+    transport = httpx.MockTransport(handler)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="https://www.lovecutes.com"
+    ) as client:
+        gallery = await LoveCutesSource(Http(client)).gallery("/article/32846/", limit=20)
+
+    assert gallery.has_video is True
+    assert [(asset.kind, asset.url) for asset in gallery.video_assets] == [
+        ("hls", "https://media.knit.bid/play/abc123.m3u8")
+    ]
+    assert gallery.video_assets[0].headers == {
+        "Referer": "https://www.lovecutes.com/article/32846/"
+    }
+
+
+@pytest.mark.anyio
 async def test_misskon_by_tag_prefers_a_wordpress_term() -> None:
     """Listing tags such as "Models" exist as categories, not tag archives."""
     seen: list[str] = []
@@ -1267,6 +1297,9 @@ async def test_pixibb_listing_and_gallery_come_from_the_cosplay_category() -> No
     assert gallery.image_urls[1].endswith("set-002.jpg")
     assert gallery.tags == ["Cosplay", "Blue Archive"]
     assert any("slug=tsuki-16-photos" in url for url in seen)
+    # The theme 403s on /wp-json/wp/v2/*; the index.php rest_route form stays open.
+    assert all(url.startswith("https://cosplay.pixibb.com/index.php?") for url in seen)
+    assert all("rest_route=%2Fwp%2Fv2%2Fposts" in url for url in seen)
 
 
 @pytest.mark.anyio
@@ -1361,6 +1394,10 @@ EIGHTSE_LISTING = """
 """
 
 EIGHTSE_GALLERY_PAGE1 = """
+<script>
+    var domain = "https://img.xchina.io";
+    var videos = [{"url":"\\/photos\\/6aefd053442dc\\/00001.mp4","filename":"00001.mp4","filesize":"531K"}];
+</script>
 <div class="info-card photo-detail"><div class="item"><div class="icon"></div><div class="text">緋英水着</div></div><div class="item"><div class="icon"></div><div class="text">3P</div></div><div class="item floating"><div class="model-avatar-container"><a href="/photos/model-69ac9ff891d18.html"><div class="model-item"><div>Machi马吉</div></div></a></div></div><div class="item tags-line"><div class="icon"></div><div class="text"><div class="tag">EXIF</div><a href="/photos/tag/stockings"><div class="tag">丝袜</div></a></div></div></div>
 <div class="pager"><a href="/photo/id-6aefd053442dc/1.html" class="pager-num current">1</a><a href="/photo/id-6aefd053442dc/2.html" class="next"><i class="fa fa-angle-right"></i></a></div>
 <div class="list photo-items"><div class="item photo-image"><a href="/photoShow.html?id=one"><div role="img" class="img" style="background-image:url('https://img.xchina.io/photos/6aefd053442dc/00001_600x0.webp');"></div></a><div class="tags"><div>No. 1</div></div></div><div class="item photo-image"><a href="/photoShow.html?id=two"><div role="img" class="img" style="background-image:url('https://img.xchina.io/photos/6aefd053442dc/00002_600x0.webp');"></div></a><div class="tags"><div>No. 2</div></div></div></div>
@@ -1408,6 +1445,13 @@ async def test_eightse_gallery_follows_pages_and_rewrites_full_size_images() -> 
     assert gallery.tags == ["Machi马吉", "丝袜"]
     assert gallery.has_more_images is False
     assert gallery.image_assets[0].headers == {"Accept": "image/avif,image/webp,*/*"}
+    assert gallery.has_video is True
+    assert [(asset.kind, asset.url) for asset in gallery.video_assets] == [
+        ("mp4", "https://img.xchina.io/photos/6aefd053442dc/00001.mp4")
+    ]
+    assert gallery.video_assets[0].headers == {
+        "Referer": "https://8se.me/photo/id-6aefd053442dc.html"
+    }
 
 
 @pytest.mark.anyio
@@ -1740,6 +1784,26 @@ async def test_cosplay3x_listing_uses_wp_rest_and_gallery_reads_the_page() -> No
     assert gallery.video_assets[0].headers == {
         "Referer": "https://cosplay3x.com/umeko-j-cosplay-sex-malfoy/"
     }
+
+
+@pytest.mark.anyio
+async def test_cosplay3x_gallery_keeps_the_slug_encoded_in_the_video_referer() -> None:
+    """A decoded Chinese slug would put non-ASCII bytes in the Referer header."""
+    requested: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        return httpx.Response(200, text=COSPLAY3X_PAGE)
+
+    encoded = "/%E7%B4%AB%E5%95%8A%E7%B4%AB-yaoyao8417-cosplay-sex-wang-zhaojun/"
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        source = Cosplay3XSource(Http(client))
+        gallery = await source.gallery(encoded)
+
+    referer = gallery.video_assets[0].headers["Referer"]
+    assert referer == f"https://cosplay3x.com{encoded}"
+    assert referer.isascii()
+    assert requested == [f"https://cosplay3x.com{encoded}"]
 
 
 def test_new_sources_are_registered_with_their_image_hosts() -> None:

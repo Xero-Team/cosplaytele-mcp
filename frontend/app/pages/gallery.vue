@@ -28,6 +28,17 @@ const lightbox = ref<{ open: (index?: number) => void } | null>(null)
 const downloading = ref(false)
 
 /**
+ * 8se posts carry one MP4 per page and can reach hundreds of files, so the page
+ * mounts a few players at a time instead of one per video.
+ */
+const VIDEO_PAGE_SIZE = 6
+const visibleVideos = ref(VIDEO_PAGE_SIZE)
+const shownVideos = computed(() => (gallery.value?.videos ?? []).slice(0, visibleVideos.value))
+const hiddenVideoCount = computed(() =>
+  Math.max((gallery.value?.videos.length ?? 0) - shownVideos.value.length, 0),
+)
+
+/**
  * The API returns one window of images per request. Later windows are pulled in
  * as the reader scrolls, so a 300-image set never renders at once but the
  * lightbox still walks the whole set.
@@ -43,6 +54,7 @@ watch(
     extraImages.value = []
     nextOffset.value = value ? value.image_offset + value.images.length : 0
     moreImages.value = Boolean(value?.has_more_images)
+    visibleVideos.value = VIDEO_PAGE_SIZE
   },
   { immediate: true },
 )
@@ -265,11 +277,20 @@ const exportUrl = computed(
 
       <div v-if="gallery.videos.length" class="videos">
         <VideoPlayer
-          v-for="video in gallery.videos"
+          v-for="video in shownVideos"
           :key="video.url"
           :video="video"
           :title="gallery.title"
         />
+        <button
+          v-if="hiddenVideoCount"
+          type="button"
+          class="more"
+          @click="visibleVideos += VIDEO_PAGE_SIZE"
+        >
+          <Icon name="lucide:chevron-down" />
+          <span>再显示 {{ Math.min(hiddenVideoCount, VIDEO_PAGE_SIZE) }} 个视频（还有 {{ hiddenVideoCount }} 个）</span>
+        </button>
       </div>
 
       <div class="grid images">

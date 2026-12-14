@@ -318,8 +318,10 @@ async def save_gallery_video(
         if kind == "hls"
         else await video_mod.resolve_embed(video_http, asset.url, asset.headers)
     )
-    segments = await video_mod.resolve_segments(video_http, playlist_url)
-    result = await video_mod.download_stream(video_http, segments, target_dir, filename)
+    segments = await video_mod.resolve_segments(video_http, playlist_url, asset.headers or None)
+    result = await video_mod.download_stream(
+        video_http, segments, target_dir, filename, headers=asset.headers or None
+    )
     return VideoDownload(
         file_path=result.file_path,
         file_size=result.file_size,

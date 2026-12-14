@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import json
 import re
 from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import quote
 
 from cosplaytele_mcp.htmlutil import abs_url, attr, host_belongs, looks_like_video, path_of, text_of
-from cosplaytele_mcp.models import Gallery, ListingItem, ListingPage, needed_images
+from cosplaytele_mcp.models import Gallery, ListingItem, ListingPage, VideoAsset, needed_images
 from cosplaytele_mcp.sources.base import GallerySource, SourceError
 
 if TYPE_CHECKING:
@@ -15,6 +16,9 @@ BACKGROUND_URL_RE = re.compile(r"url\('?([^')]+)'?\)")
 THUMB_SUFFIX_RE = re.compile(r"_[0-9]+x[0-9]+\.webp$", re.IGNORECASE)
 PHOTO_COUNT_RE = re.compile(r"(\d+)\s*P", re.IGNORECASE)
 VIDEO_COUNT_RE = re.compile(r"(\d+)\s*V", re.IGNORECASE)
+# Detail pages inline their MP4 list as ``var domain = "..."; var videos = [...]``.
+VIDEO_DOMAIN_RE = re.compile(r'var\s+domain\s*=\s*"([^"]+)"')
+VIDEO_LIST_RE = re.compile(r"var\s+videos\s*=\s*(\[.*?\])\s*;", re.DOTALL)
 # Detail pages hold 18 images each; the largest sets reach ~1100 photos.
 MAX_PAGES = 80
 
@@ -58,6 +62,8 @@ class EightSeSource(GallerySource):
             raise SourceError(f"8se title missing: {url}")
         tags = self._tags(first)
         image_count = self._image_count(first)
+        videos = self._videos(first, url)
+        has_video = bool(videos) or looks_like_video(title, first.html or "")
         budget = needed_images(offset, limit)
         if budget == 0:
             return self.make_gallery(
@@ -71,7 +77,8 @@ class EightSeSource(GallerySource):
                 has_more=True,
                 total=image_count,
                 tags=tags,
-                has_video=looks_like_video(title, first.html or ""),
+                has_video=has_video,
+                video_assets=videos,
             )
         images: list[str] = []
         seen: set[str] = set()
@@ -108,7 +115,8 @@ class EightSeSource(GallerySource):
             has_more=stopped,
             total=image_count if stopped else None,
             tags=tags,
-            has_video=looks_like_video(title, first.html or ""),
+            has_video=has_video,
+            video_assets=videos,
         )
 
     async def _listing(self, path: str, page: int) -> ListingPage:
@@ -156,6 +164,29 @@ class EightSeSource(GallerySource):
             if thumb:
                 images.append(self._full_size(thumb))
         return images
+
+    def _videos(self, document: HTMLParser, referer: str) -> list[VideoAsset]:
+        """Read the page's ``var videos`` list; it is the only server-side MP4 source."""
+        html = document.html or ""
+        array = VIDEO_LIST_RE.search(html)
+        if array is None:
+            return []
+        try:
+            entries = json.loads(array.group(1))
+        except ValueError:
+            return []
+        domain = VIDEO_DOMAIN_RE.search(html)
+        base = domain.group(1) if domain else self.base_url
+        assets: list[VideoAsset] = []
+        seen: set[str] = set()
+        for entry in entries if isinstance(entries, list) else []:
+            path = entry.get("url") if isinstance(entry, dict) else None
+            url = abs_url(base, str(path)) if path else None
+            if not url or url in seen:
+                continue
+            seen.add(url)
+            assets.append(VideoAsset(url=url, kind="mp4", headers={"Referer": referer}))
+        return assets
 
     def _next_page(self, page_url: str, document: HTMLParser) -> str | None:
         href = attr(document.css_first("div.pager a.next"), "href")

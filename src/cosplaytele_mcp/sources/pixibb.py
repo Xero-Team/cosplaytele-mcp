@@ -21,14 +21,21 @@ if TYPE_CHECKING:
 
 # Every post on cosplay.pixibb.com sits in the Cosplay category (id 10); the
 # other categories on the domain hold unrelated content.
+BASE = "https://cosplay.pixibb.com"
 COSPLAY_CATEGORY = "10"
 GALLERY_FIELDS = ("id", "link", "title", "date", "content")
+# The theme answers 403 on /wp-json/wp/v2/*, and a bare "/?rest_route=..." URL
+# loses the route as soon as the query string is merged. index.php plus a
+# rest_route query parameter keeps the route reachable.
+REST_URL = f"{BASE}/index.php"
+POSTS_ROUTE = {"rest_route": "/wp/v2/posts"}
+TAGS_ROUTE = {"rest_route": "/wp/v2/tags"}
 
 
 class PixibbSource(GallerySource):
     id = "pixibb"
     name = "PixiBB"
-    base_url = "https://cosplay.pixibb.com"
+    base_url = BASE
     # Post bodies hotlink a rotating set of image hosts (imgx002, imgx006,
     # images01, images04, wpmedia001) that all live under pixibb.com.
     extra_hosts = ("https://pixibb.com",)
@@ -55,9 +62,10 @@ class PixibbSource(GallerySource):
             raise SourceError("tag must not be blank")
         tag_id = await fetch_wp_tag_id(
             self.http,
-            f"{self.base_url}/wp-json/wp/v2/tags",
+            REST_URL,
             referer=f"{self.base_url}/",
             tag=label,
+            extra=TAGS_ROUTE,
         )
         if tag_id is None:
             return await self.search(label, page, None, exclude_ai=exclude_ai)
@@ -107,12 +115,12 @@ class PixibbSource(GallerySource):
         search: str = "",
         extra: dict[str, str] | None = None,
     ) -> ListingPage:
-        params = {"categories": await self._category(category)}
+        params = {"categories": await self._category(category), **POSTS_ROUTE}
         if extra:
             params.update(extra)
         posts, has_next = await fetch_wp_posts(
             self.http,
-            f"{self.base_url}/wp-json/wp/v2/posts",
+            REST_URL,
             page=page,
             referer=f"{self.base_url}/",
             search=search or None,
@@ -122,11 +130,12 @@ class PixibbSource(GallerySource):
 
     async def _post_by_slug(self, slug: str) -> dict[str, Any]:
         payload = await self.http.get_json(
-            f"{self.base_url}/wp-json/wp/v2/posts",
+            REST_URL,
             referer=f"{self.base_url}/",
             params={
                 "slug": slug,
                 "categories": COSPLAY_CATEGORY,
+                **POSTS_ROUTE,
                 "_embed": "wp:term",
                 # _links and _embedded must stay so wp_terms() can read taxonomy data.
                 "_fields": ",".join((*GALLERY_FIELDS, "_links", "_embedded")),
